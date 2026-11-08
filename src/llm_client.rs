@@ -100,21 +100,29 @@ pub trait MemoryClient: Send + Sync {
     ) -> impl std::future::Future<Output = Result<(), ClientError>> + Send;
 }
 
-/// Transcribes audio on the robot itself, so nothing leaves it while Junior sleeps.
-pub trait WakeListener: Send + Sync {
+/// Listens to audio on the robot itself, so nothing leaves it.
+pub trait LocalListener: Send + Sync {
+    /// Transcribes the audio, used while Junior sleeps to find the wake-up phrase.
     fn transcribe_locally(
         &self,
         samples: &[f32],
         sample_rate: u32,
     ) -> impl std::future::Future<Output = Result<String, ClientError>> + Send;
+
+    /// How many milliseconds of human speech the audio has, so noise never reaches the model.
+    fn speech_ms(
+        &self,
+        samples: &[f32],
+        sample_rate: u32,
+    ) -> impl std::future::Future<Output = Result<u64, ClientError>> + Send;
 }
 
-/// Bundles the cloud client, the [MemoryClient] and the local [WakeListener],
+/// Bundles the cloud client, the [MemoryClient] and the local [LocalListener],
 /// implementing all their traits by delegating to the respective inner clients.
 pub struct MemoryAwareClient<A, M, W> {
     pub audio: A,
     pub memory: M,
-    pub wake: W,
+    pub local: W,
 }
 
 impl<A: AudioPrompt, M: MemoryClient, W: Send + Sync> AudioPrompt for MemoryAwareClient<A, M, W> {
@@ -155,46 +163,62 @@ impl<A: AudioToText, M: Send + Sync, W: Send + Sync> AudioToText for MemoryAware
     }
 }
 
-impl<A: Send + Sync, M: Send + Sync, W: WakeListener> WakeListener for MemoryAwareClient<A, M, W> {
+impl<A: Send + Sync, M: Send + Sync, W: LocalListener> LocalListener for MemoryAwareClient<A, M, W> {
     fn transcribe_locally(
         &self,
         samples: &[f32],
         sample_rate: u32,
     ) -> impl std::future::Future<Output = Result<String, ClientError>> + Send {
-        self.wake.transcribe_locally(samples, sample_rate)
+        self.local.transcribe_locally(samples, sample_rate)
+    }
+
+    fn speech_ms(
+        &self,
+        samples: &[f32],
+        sample_rate: u32,
+    ) -> impl std::future::Future<Output = Result<u64, ClientError>> + Send {
+        self.local.speech_ms(samples, sample_rate)
     }
 }
 
-/// HTTP client for the local wake-word sidecar (`scripts/wake-server.py`, faster-whisper).
-pub struct LocalWakeClient {
+/// HTTP client for the local sidecar (`scripts/wake-server.py`, faster-whisper and its Silero VAD).
+pub struct LocalListenerClient {
     client: reqwest::Client,
-    url: String,
+    base_url: String,
 }
 
-impl LocalWakeClient {
+impl LocalListenerClient {
     pub fn from_env() -> Self {
         Self {
             client: reqwest::Client::new(),
-            url: std::env::var("WAKE_URL")
-                .unwrap_or_else(|_| "http://localhost:8001/transcribe".to_string()),
+            base_url: std::env::var("LOCAL_LISTENER_URL")
+                .unwrap_or_else(|_| "http://localhost:8001".to_string()),
         }
     }
-}
 
-impl WakeListener for LocalWakeClient {
-    async fn transcribe_locally(&self, samples: &[f32], sample_rate: u32) -> Result<String, ClientError> {
-        let json = self
+    async fn post_wav(&self, path: &str, samples: &[f32], sample_rate: u32) -> Result<serde_json::Value, ClientError> {
+        Ok(self
             .client
-            .post(&self.url)
+            .post(format!("{}{path}", self.base_url))
             .header(reqwest::header::CONTENT_TYPE, "audio/wav")
             .body(encode_wav(samples, sample_rate))
             .send()
             .await?
             .error_for_status()?
             .json::<serde_json::Value>()
-            .await?;
+            .await?)
+    }
+}
 
+impl LocalListener for LocalListenerClient {
+    async fn transcribe_locally(&self, samples: &[f32], sample_rate: u32) -> Result<String, ClientError> {
+        let json = self.post_wav("/transcribe", samples, sample_rate).await?;
         Ok(json["text"].as_str().unwrap_or("").trim().to_string())
+    }
+
+    async fn speech_ms(&self, samples: &[f32], sample_rate: u32) -> Result<u64, ClientError> {
+        let json = self.post_wav("/speech", samples, sample_rate).await?;
+        Ok(json["speech_ms"].as_u64().unwrap_or(0))
     }
 }
 

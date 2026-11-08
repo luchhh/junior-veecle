@@ -1,7 +1,8 @@
 /// Combined STT + LLM actor (Audio pipeline).
 ///
 /// Reads a raw AudioChunk, asks the AI model to interpret it directly via
-/// tool calls, and publishes the command sequence to the Store.
+/// tool calls, and publishes the command sequence to the Store. Chunks without
+/// human speech (checked on the robot) are dropped first.
 /// Thinking is set for as long as the request is in flight.
 ///
 /// The same audio is transcribed in parallel. The transcript and Junior's reply go
@@ -9,7 +10,7 @@
 /// long-term memory (mem0, which keeps only lasting facts).
 ///
 /// After a `sleep` action, Junior is asleep: each chunk is only transcribed on the
-/// robot (WakeListener) and checked for the wake-up phrase. Nothing goes to the cloud,
+/// robot (LocalListener) and checked for the wake-up phrase. Nothing goes to the cloud,
 /// no commands run, and nothing is remembered until Junior wakes up.
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -17,10 +18,13 @@ use std::time::{Duration, Instant};
 use junior_protocol::Emotion;
 use veecle_os::runtime::{InitializedReader, Writer};
 
-use crate::llm_client::{AudioPrompt, AudioToText, MemoryClient, Turn, WakeListener};
+use crate::llm_client::{AudioPrompt, AudioToText, MemoryClient, Turn, LocalListener};
 use crate::types::{AudioChunk, CommandSequence, RobotCommand, Sleeping, Thinking};
 use crate::wake;
 
+/// Chunks with less human speech than this (per the local VAD) are noise: a door, a cup,
+/// music. They are dropped, so the model never answers a sound without words.
+pub const MIN_SPEECH_MS: u64 = 250;
 /// Long-term memories put in the prompt each turn, newest first.
 const MAX_MEMORIES: usize = 100;
 /// How far back the session goes.
@@ -56,7 +60,7 @@ impl SessionHistory {
 
 #[veecle_os::runtime::actor]
 pub async fn audio_llm_actor<
-    C: AudioPrompt + AudioToText + MemoryClient + WakeListener + 'static,
+    C: AudioPrompt + AudioToText + MemoryClient + LocalListener + 'static,
 >(
     #[init_context] client: C,
     mut audio_in: InitializedReader<'_, AudioChunk>,
@@ -71,7 +75,7 @@ pub async fn audio_llm_actor<
         if asleep {
             let chunk = audio_in.wait_for_update().await.read_cloned();
             // The transcript is not logged: while asleep, what is said is private.
-            match WakeListener::transcribe_locally(&client, &chunk.samples, chunk.sample_rate).await {
+            match LocalListener::transcribe_locally(&client, &chunk.samples, chunk.sample_rate).await {
                 Ok(text) if wake::is_wake_phrase(&text) => {
                     println!("[AudioLLM] woke up");
                     asleep = false;
@@ -99,6 +103,16 @@ pub async fn audio_llm_actor<
         eprintln!("[AudioLLM] memories: {}", memories.len());
 
         let chunk = audio_in.wait_for_update().await.read_cloned();
+        // If the check fails, the chunk still goes to the model: better a reply to noise
+        // than a deaf robot.
+        match LocalListener::speech_ms(&client, &chunk.samples, chunk.sample_rate).await {
+            Ok(ms) if ms < MIN_SPEECH_MS => {
+                println!("[AudioLLM] no speech ({ms} ms), chunk seq={} dropped", chunk.seq);
+                continue;
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("[AudioLLM] speech check error: {e}"),
+        }
         println!("[AudioLLM] processing chunk seq={} samples={}", chunk.seq, chunk.samples.len());
         veecle_os::telemetry::info!(
             "AudioLLM: processing chunk",

@@ -12,7 +12,7 @@ use junior_veecle::actors::{
     command_executor::CommandExecutorActor,
     display::DisplayActor,
 };
-use junior_veecle::llm_client::{LocalWakeClient, Mem0Client, MemoryAwareClient, OpenAiClient};
+use junior_veecle::llm_client::{LocalListenerClient, Mem0Client, MemoryAwareClient, OpenAiClient};
 
 #[veecle_os::osal::std::main(telemetry = false)]
 async fn main() {
@@ -32,10 +32,10 @@ async fn main() {
 
         actors: [
             AudioCaptureActor,
-            AudioLlmActor<MemoryAwareClient<OpenAiClient, Mem0Client, LocalWakeClient>>: MemoryAwareClient {
+            AudioLlmActor<MemoryAwareClient<OpenAiClient, Mem0Client, LocalListenerClient>>: MemoryAwareClient {
                 audio: OpenAiClient::from_env(),
                 memory: Mem0Client::from_env(),
-                wake: LocalWakeClient::from_env(),
+                local: LocalListenerClient::from_env(),
             },
             CommandExecutorActor,
             DisplayActor,

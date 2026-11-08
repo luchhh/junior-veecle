@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use junior_veecle::actors::audio_llm::AudioLlmActor;
 use junior_protocol::Emotion;
 use junior_veecle::llm_client::{
-    AudioPrompt, AudioToText, ClientError, MemoryClient, Turn, WakeListener,
+    AudioPrompt, AudioToText, ClientError, MemoryClient, Turn, LocalListener,
 };
 use junior_veecle::types::{AudioChunk, CommandSequence, RobotCommand, Sleeping, Thinking};
 use veecle_os::runtime::{Reader, Writer};
@@ -17,17 +17,20 @@ struct Calls {
     /// Chunk numbers sent to the cloud model, and to the local wake listener.
     asked_chunks: Vec<usize>,
     local_chunks: Vec<usize>,
+    /// Chunk numbers checked for speech.
+    speech_checks: Vec<usize>,
 }
 
 /// A chunk's length stands for its number n: the transcript is "user n" and Junior answers
 /// "junior n", also going to sleep if n is `sleep_on`. Locally, chunk `WAKE_CHUNK` is the
-/// wake-up phrase. Every added turn is remembered as a "fact".
+/// wake-up phrase, and chunk `NOISE_CHUNK` has no speech. Every added turn is remembered as a "fact".
 struct MockClient {
     calls: Arc<Mutex<Calls>>,
     sleep_on: Option<usize>,
 }
 
 const WAKE_CHUNK: u64 = 11;
+const NOISE_CHUNK: u64 = 7;
 
 impl AudioPrompt for MockClient {
     fn ask(
@@ -60,7 +63,7 @@ impl AudioToText for MockClient {
     }
 }
 
-impl WakeListener for MockClient {
+impl LocalListener for MockClient {
     fn transcribe_locally(
         &self,
         samples: &[f32],
@@ -69,6 +72,16 @@ impl WakeListener for MockClient {
         self.calls.lock().unwrap().local_chunks.push(samples.len());
         let text = if samples.len() as u64 == WAKE_CHUNK { "Júnior, despierta." } else { "algo privado" };
         async move { Ok(text.to_string()) }
+    }
+
+    fn speech_ms(
+        &self,
+        samples: &[f32],
+        _sample_rate: u32,
+    ) -> impl std::future::Future<Output = Result<u64, ClientError>> + Send {
+        self.calls.lock().unwrap().speech_checks.push(samples.len());
+        let ms = if samples.len() as u64 == NOISE_CHUNK { 0 } else { 1000 };
+        async move { Ok(ms) }
     }
 }
 
@@ -183,4 +196,38 @@ fn asleep_only_listens_locally_until_the_wake_up_phrase() {
     assert_eq!(calls.asked_chunks, [1, 2]);
     assert_eq!(calls.local_chunks, [WAKE_CHUNK as usize]);
     assert!(calls.added.iter().all(|t| t.user.as_deref() != Some("user 11")), "{:?}", calls.added);
+}
+
+#[test]
+fn noise_without_speech_never_reaches_the_model() {
+    let calls = Arc::new(Mutex::new(Calls::default()));
+    let mock = MockClient { calls: calls.clone(), sleep_on: None };
+
+    veecle_os_test::block_on_future(veecle_os_test::execute! {
+        store: [AudioChunk, CommandSequence, Thinking, Sleeping],
+
+        actors: [
+            AudioLlmActor<MockClient>: mock,
+        ],
+
+        validation: async |
+            mut audio_out: Writer<'a, AudioChunk>,
+            mut commands_in: Reader<'a, CommandSequence>,
+            mut _thinking: Reader<'a, Thinking>,
+            mut _sleeping: Reader<'a, Sleeping>,
+        | {
+            audio_out.write(chunk(1)).await;
+            assert_eq!(commands_in.wait_for_update().await.read_cloned().unwrap().seq, 1);
+
+            // The noise gets no reply: the next commands are for chunk 2.
+            audio_out.write(chunk(NOISE_CHUNK)).await;
+            audio_out.write(chunk(2)).await;
+            assert_eq!(commands_in.wait_for_update().await.read_cloned().unwrap().seq, 2);
+        },
+    });
+
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.speech_checks, [1, NOISE_CHUNK as usize, 2]);
+    assert_eq!(calls.asked_chunks, [1, 2]);
+    assert!(calls.added.iter().all(|t| t.user.as_deref() != Some("user 7")), "{:?}", calls.added);
 }
