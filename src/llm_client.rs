@@ -5,6 +5,24 @@ pub type ClientError = Box<dyn std::error::Error + Send + Sync>;
 const SYSTEM_PROMPT: &str =
     include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/prompts/system.md"));
 
+/// The public prompt plus, if it exists, a file with Junior's character and the people it
+/// lives with (see `prompts/README.md`). The file stays on the robot and never goes into this
+/// (public) repo. Its path is `JUNIOR_ABOUT`, by default `~/.junior/about.md`.
+pub fn system_prompt() -> String {
+    let path = std::env::var("JUNIOR_ABOUT")
+        .unwrap_or_else(|_| format!("{}/.junior/about.md", std::env::var("HOME").unwrap_or_default()));
+    match std::fs::read_to_string(&path) {
+        Ok(about) => {
+            println!("[OpenAI] private prompt loaded from {path} ({} chars)", about.len());
+            format!("{}\n\n{}", SYSTEM_PROMPT.trim_end(), about.trim())
+        }
+        Err(e) => {
+            println!("[OpenAI] no private prompt at {path}: {e}");
+            SYSTEM_PROMPT.to_string()
+        }
+    }
+}
+
 /// The only tool, and the model is forced to call it: with free tool calls gpt-audio often
 /// stopped after the first one (e.g. an emotion without the speech). Strict mode makes every
 /// field present and valid; empty values mean "nothing this turn".
@@ -300,6 +318,7 @@ pub trait AudioToText: Send + Sync {
 pub struct OpenAiClient {
     client: reqwest::Client,
     api_key: String,
+    system_prompt: String,
 }
 
 impl OpenAiClient {
@@ -307,6 +326,7 @@ impl OpenAiClient {
         Self {
             client: reqwest::Client::new(),
             api_key: std::env::var("OPENAI_API_KEY").expect("OPENAI_API_KEY not set"),
+            system_prompt: system_prompt(),
         }
     }
 
@@ -360,11 +380,11 @@ impl AudioPrompt for OpenAiClient {
 
 
         let system_content = if memories.is_empty() {
-            SYSTEM_PROMPT.to_string()
+            self.system_prompt.clone()
         } else {
             format!(
                 "{}\n\n## What you remember (oldest first; a later fact overrides an earlier one):\n{}",
-                SYSTEM_PROMPT,
+                self.system_prompt,
                 memories.join("\n")
             )
         };
@@ -397,7 +417,7 @@ impl TextPrompt for OpenAiClient {
         self.chat_completion(serde_json::json!({
             "model": "gpt-4o-mini",
             "messages": [
-                { "role": "system", "content": SYSTEM_PROMPT },
+                { "role": "system", "content": self.system_prompt },
                 { "role": "user", "content": text },
             ],
             "temperature": 0.7,

@@ -126,9 +126,10 @@ async fn speak_openai(
 
     let body = serde_json::json!({
         "model": "gpt-4o-mini-tts",
-        "voice": "alloy",
+        // Picked by ear on the robot from all OpenAI voices and three tones; alloy sounded dry.
+        "voice": "cedar",
         "input": text,
-        "instructions": "When speaking Spanish, speak like a native speaker with a neutral Latin American accent. Sound friendly and playful, like a small robot pet.",
+        "instructions": "When speaking Spanish, speak like a native speaker with a neutral Latin American accent. Sound warm, lively and expressive, with natural ups and downs in your voice, like a small, cheerful robot pet excited to talk to its best friend. Never sound flat or like you are reading.",
         "response_format": "wav",
     });
 
