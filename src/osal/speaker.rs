@@ -122,6 +122,7 @@ async fn speak_openai(
     text: &str,
     audio_device: u32,
 ) {
+    let raw_path = "/tmp/robot_speech_raw.wav";
     let speech_path = "/tmp/robot_speech.wav";
 
     let body = serde_json::json!({
@@ -143,15 +144,43 @@ async fn speak_openai(
     match resp {
         Ok(r) => match r.bytes().await {
             Ok(bytes) => {
-                if let Err(e) = tokio::fs::write(speech_path, &bytes).await {
+                if let Err(e) = tokio::fs::write(raw_path, &bytes).await {
                     eprintln!("[Speaker] Failed to write WAV: {e}");
                     return;
                 }
-                play_wav(speech_path, audio_device).await;
+                let path = if robot_voice(raw_path, speech_path).await {
+                    speech_path
+                } else {
+                    raw_path
+                };
+                play_wav(path, audio_device).await;
             }
             Err(e) => eprintln!("[Speaker] OpenAI TTS read error: {e}"),
         },
         Err(e) => eprintln!("[Speaker] OpenAI TTS request error: {e}"),
+    }
+}
+
+/// Makes the voice sound like a small robot (higher, with a buzz and a short echo).
+/// Picked by ear on the robot. Returns false if sox is missing or fails, so the
+/// caller can play the plain voice instead.
+async fn robot_voice(input: &str, output: &str) -> bool {
+    let status = tokio::process::Command::new("sox")
+        .args([input, output])
+        .args(["pitch", "300", "tremolo", "60", "60", "echo", "0.8", "0.8", "8", "0.6", "norm", "-3"])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .await;
+    match status {
+        Ok(s) if s.success() => true,
+        Ok(s) => {
+            eprintln!("[Speaker] sox failed ({s}), playing the plain voice");
+            false
+        }
+        Err(e) => {
+            eprintln!("[Speaker] sox not available ({e}), playing the plain voice");
+            false
+        }
     }
 }
 

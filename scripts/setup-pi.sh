@@ -159,6 +159,10 @@ else
     echo "==> Tailscale already installed: $(tailscale version)"
 fi
 
+# --- Robot voice effect ---
+echo "==> Installing sox (robot voice effect)..."
+sudo apt-get install -y sox > /dev/null
+
 # --- Mic volume server ---
 echo "==> Installing mic volume server..."
 sudo apt-get install -y python3-flask > /dev/null
