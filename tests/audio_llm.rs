@@ -5,7 +5,7 @@ use junior_protocol::Emotion;
 use junior_veecle::llm_client::{
     AudioPrompt, AudioToText, ClientError, MemoryClient, Turn, LocalListener,
 };
-use junior_veecle::types::{AudioChunk, CommandSequence, RobotCommand, Sleeping, Thinking};
+use junior_veecle::types::{AudioChunk, CommandSequence, Initiative, RobotCommand, Sleeping, Thinking};
 use veecle_os::runtime::{Reader, Writer};
 
 /// What the actor handed to the client, so the test can check it afterwards.
@@ -19,6 +19,8 @@ struct Calls {
     local_chunks: Vec<usize>,
     /// Chunk numbers checked for speech.
     speech_checks: Vec<usize>,
+    /// (idle minutes, history) for each initiative sent to the model.
+    initiatives: Vec<(u64, Vec<Turn>)>,
 }
 
 /// A chunk's length stands for its number n: the transcript is "user n" and Junior answers
@@ -48,6 +50,17 @@ impl AudioPrompt for MockClient {
         if self.sleep_on == Some(n) {
             commands.push(RobotCommand::Sleep);
         }
+        async move { Ok(commands) }
+    }
+
+    fn initiate(
+        &self,
+        idle_minutes: u64,
+        history: &[Turn],
+        _memories: &[String],
+    ) -> impl std::future::Future<Output = Result<Vec<RobotCommand>, ClientError>> + Send {
+        self.calls.lock().unwrap().initiatives.push((idle_minutes, history.to_vec()));
+        let commands = vec![RobotCommand::Speak { body: format!("idle {idle_minutes}") }];
         async move { Ok(commands) }
     }
 }
@@ -117,7 +130,7 @@ fn audio_llm_remembers_the_transcript_and_the_reply() {
     let mock = MockClient { calls: calls.clone(), sleep_on: None };
 
     veecle_os_test::block_on_future(veecle_os_test::execute! {
-        store: [AudioChunk, CommandSequence, Thinking, Sleeping],
+        store: [AudioChunk, CommandSequence, Thinking, Sleeping, Initiative],
 
         actors: [
             AudioLlmActor<MockClient>: mock,
@@ -128,6 +141,7 @@ fn audio_llm_remembers_the_transcript_and_the_reply() {
             mut commands_in: Reader<'a, CommandSequence>,
             mut _thinking: Reader<'a, Thinking>,
             mut _sleeping: Reader<'a, Sleeping>,
+            mut _initiative: Writer<'a, Initiative>,
         | {
             // A third turn makes sure the first two were stored: the actor stores a turn before reading the next chunk.
             for seq in 1..=3 {
@@ -157,7 +171,7 @@ fn asleep_only_listens_locally_until_the_wake_up_phrase() {
     let mock = MockClient { calls: calls.clone(), sleep_on: Some(1) };
 
     veecle_os_test::block_on_future(veecle_os_test::execute! {
-        store: [AudioChunk, CommandSequence, Thinking, Sleeping],
+        store: [AudioChunk, CommandSequence, Thinking, Sleeping, Initiative],
 
         actors: [
             AudioLlmActor<MockClient>: mock,
@@ -168,6 +182,7 @@ fn asleep_only_listens_locally_until_the_wake_up_phrase() {
             mut commands_in: Reader<'a, CommandSequence>,
             mut _thinking: Reader<'a, Thinking>,
             mut sleeping_in: Reader<'a, Sleeping>,
+            mut _initiative: Writer<'a, Initiative>,
         | {
             // "Go to sleep": this turn still runs, then Junior sleeps.
             audio_out.write(chunk(1)).await;
@@ -204,7 +219,7 @@ fn noise_without_speech_never_reaches_the_model() {
     let mock = MockClient { calls: calls.clone(), sleep_on: None };
 
     veecle_os_test::block_on_future(veecle_os_test::execute! {
-        store: [AudioChunk, CommandSequence, Thinking, Sleeping],
+        store: [AudioChunk, CommandSequence, Thinking, Sleeping, Initiative],
 
         actors: [
             AudioLlmActor<MockClient>: mock,
@@ -215,6 +230,7 @@ fn noise_without_speech_never_reaches_the_model() {
             mut commands_in: Reader<'a, CommandSequence>,
             mut _thinking: Reader<'a, Thinking>,
             mut _sleeping: Reader<'a, Sleeping>,
+            mut _initiative: Writer<'a, Initiative>,
         | {
             audio_out.write(chunk(1)).await;
             assert_eq!(commands_in.wait_for_update().await.read_cloned().unwrap().seq, 1);
@@ -230,4 +246,55 @@ fn noise_without_speech_never_reaches_the_model() {
     assert_eq!(calls.speech_checks, [1, NOISE_CHUNK as usize, 2]);
     assert_eq!(calls.asked_chunks, [1, 2]);
     assert!(calls.added.iter().all(|t| t.user.as_deref() != Some("user 7")), "{:?}", calls.added);
+}
+
+#[test]
+fn initiatives_stop_when_nobody_answers_until_someone_talks() {
+    let calls = Arc::new(Mutex::new(Calls::default()));
+    let mock = MockClient { calls: calls.clone(), sleep_on: None };
+
+    veecle_os_test::block_on_future(veecle_os_test::execute! {
+        store: [AudioChunk, CommandSequence, Thinking, Sleeping, Initiative],
+
+        actors: [
+            AudioLlmActor<MockClient>: mock,
+        ],
+
+        validation: async |
+            mut audio_out: Writer<'a, AudioChunk>,
+            mut commands_in: Reader<'a, CommandSequence>,
+            mut _thinking: Reader<'a, Thinking>,
+            mut _sleeping: Reader<'a, Sleeping>,
+            mut initiative_out: Writer<'a, Initiative>,
+        | {
+            audio_out.write(chunk(1)).await;
+            assert_eq!(commands_in.wait_for_update().await.read_cloned().unwrap().seq, 1);
+
+            // Two initiatives nobody answers: Junior speaks up both times.
+            for seq in [101, 102] {
+                initiative_out.write(Initiative { idle_minutes: 25, seq }).await;
+                let sequence = commands_in.wait_for_update().await.read_cloned().unwrap();
+                assert_eq!(sequence.seq, seq);
+                assert!(matches!(sequence.commands.as_slice(), [RobotCommand::Speak { body }] if body == "idle 25"));
+            }
+
+            // The third is skipped: the next commands answer chunk 2.
+            initiative_out.write(Initiative { idle_minutes: 50, seq: 103 }).await;
+            audio_out.write(chunk(2)).await;
+            assert_eq!(commands_in.wait_for_update().await.read_cloned().unwrap().seq, 2);
+
+            // Someone talked, so Junior may take the initiative again.
+            initiative_out.write(Initiative { idle_minutes: 30, seq: 104 }).await;
+            assert_eq!(commands_in.wait_for_update().await.read_cloned().unwrap().seq, 104);
+        },
+    });
+
+    let calls = calls.lock().unwrap();
+    let idle: Vec<u64> = calls.initiatives.iter().map(|(minutes, _)| *minutes).collect();
+    assert_eq!(idle, [25, 25, 30]);
+    // Initiative turns are in the session, so the model knows what Junior said on its own...
+    let junior_only = Turn { user: None, junior: Some("idle 25".to_string()) };
+    assert_eq!(calls.asks[1].0, vec![turn(1), junior_only.clone(), junior_only]);
+    // ...but not in long-term memory: they have nothing from the user.
+    assert!(calls.added.iter().all(|t| t.user.is_some()), "{:?}", calls.added);
 }

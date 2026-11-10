@@ -101,6 +101,15 @@ pub trait AudioPrompt: Send + Sync {
         history: &[Turn],
         memories: &[String],
     ) -> impl std::future::Future<Output = Result<Vec<RobotCommand>, ClientError>> + Send;
+
+    /// Nobody has talked to Junior for `idle_minutes`: let it start something on its own,
+    /// or do nothing.
+    fn initiate(
+        &self,
+        idle_minutes: u64,
+        history: &[Turn],
+        memories: &[String],
+    ) -> impl std::future::Future<Output = Result<Vec<RobotCommand>, ClientError>> + Send;
 }
 
 /// Store and retrieve long-term memories from an external memory sidecar.
@@ -152,6 +161,15 @@ impl<A: AudioPrompt, M: MemoryClient, W: Send + Sync> AudioPrompt for MemoryAwar
         memories: &[String],
     ) -> impl std::future::Future<Output = Result<Vec<RobotCommand>, ClientError>> + Send {
         self.audio.ask(samples, sample_rate, history, memories)
+    }
+
+    fn initiate(
+        &self,
+        idle_minutes: u64,
+        history: &[Turn],
+        memories: &[String],
+    ) -> impl std::future::Future<Output = Result<Vec<RobotCommand>, ClientError>> + Send {
+        self.audio.initiate(idle_minutes, history, memories)
     }
 }
 
@@ -330,6 +348,23 @@ impl OpenAiClient {
         }
     }
 
+    /// The system prompt with the memories, then the session so far.
+    fn conversation(&self, history: &[Turn], memories: &[String]) -> Vec<serde_json::Value> {
+        let system_content = if memories.is_empty() {
+            self.system_prompt.clone()
+        } else {
+            format!(
+                "{}\n\n## What you remember (oldest first; a later fact overrides an earlier one):\n{}",
+                self.system_prompt,
+                memories.join("\n")
+            )
+        };
+
+        let mut messages = vec![serde_json::json!({ "role": "system", "content": system_content })];
+        messages.extend(history.iter().flat_map(Turn::messages));
+        messages
+    }
+
     async fn chat_completion(
         &self,
         mut body: serde_json::Value,
@@ -379,20 +414,7 @@ impl AudioPrompt for OpenAiClient {
             base64::engine::general_purpose::STANDARD.encode(encode_wav(samples, sample_rate));
 
 
-        let system_content = if memories.is_empty() {
-            self.system_prompt.clone()
-        } else {
-            format!(
-                "{}\n\n## What you remember (oldest first; a later fact overrides an earlier one):\n{}",
-                self.system_prompt,
-                memories.join("\n")
-            )
-        };
-
-        let mut messages: Vec<serde_json::Value> =
-            vec![serde_json::json!({ "role": "system", "content": system_content })];
-
-        messages.extend(history.iter().flat_map(Turn::messages));
+        let mut messages = self.conversation(history, memories);
 
         messages.push(serde_json::json!({
             "role": "user",
@@ -404,6 +426,32 @@ impl AudioPrompt for OpenAiClient {
 
         self.chat_completion(serde_json::json!({
             "model": "gpt-audio",
+            "messages": messages,
+            "temperature": 0.7,
+        }))
+        .await
+    }
+
+    async fn initiate(
+        &self,
+        idle_minutes: u64,
+        history: &[Turn],
+        memories: &[String],
+    ) -> Result<Vec<RobotCommand>, ClientError> {
+        let mut messages = self.conversation(history, memories);
+        // A system note, not a user message: nobody said this.
+        messages.push(serde_json::json!({
+            "role": "system",
+            "content": format!(
+                "Nobody has talked to you for {idle_minutes} minutes. If you feel like it, start \
+                 something on your own: say something, show an emotion or move a little. You can \
+                 also do nothing."
+            ),
+        }));
+
+        // gpt-audio refuses requests without audio in or out; gpt-4o is its text sibling.
+        self.chat_completion(serde_json::json!({
+            "model": "gpt-4o",
             "messages": messages,
             "temperature": 0.7,
         }))

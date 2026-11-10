@@ -9,6 +9,11 @@
 /// into two levels of memory: the session (the last hour, word for word) and
 /// long-term memory (mem0, which keeps only lasting facts).
 ///
+/// On an [Initiative] (nobody talked to Junior for a while), the model may start something
+/// on its own. After [MAX_UNANSWERED_INITIATIVES] in a row with nobody answering, Junior
+/// waits until someone talks. These turns go into the session, but not into mem0: they
+/// have nothing from the user.
+///
 /// After a `sleep` action, Junior is asleep: each chunk is only transcribed on the
 /// robot (LocalListener) and checked for the wake-up phrase. Nothing goes to the cloud,
 /// no commands run, and nothing is remembered until Junior wakes up.
@@ -16,15 +21,17 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use junior_protocol::Emotion;
-use veecle_os::runtime::{InitializedReader, Writer};
+use veecle_os::runtime::{InitializedReader, Reader, Writer};
 
 use crate::llm_client::{AudioPrompt, AudioToText, MemoryClient, Turn, LocalListener};
-use crate::types::{AudioChunk, CommandSequence, RobotCommand, Sleeping, Thinking};
+use crate::types::{AudioChunk, CommandSequence, Initiative, RobotCommand, Sleeping, Thinking};
 use crate::wake;
 
 /// Chunks with less human speech than this (per the local VAD) are noise: a door, a cup,
 /// music. They are dropped, so the model never answers a sound without words.
 pub const MIN_SPEECH_MS: u64 = 250;
+/// Initiatives in a row that nobody answered, after which Junior waits until someone talks.
+pub const MAX_UNANSWERED_INITIATIVES: u32 = 2;
 /// Long-term memories put in the prompt each turn, newest first.
 const MAX_MEMORIES: usize = 100;
 /// How far back the session goes.
@@ -67,9 +74,11 @@ pub async fn audio_llm_actor<
     mut commands_out: Writer<'_, CommandSequence>,
     mut thinking_out: Writer<'_, Thinking>,
     mut sleeping_out: Writer<'_, Sleeping>,
+    mut initiative_in: Reader<'_, Initiative>,
 ) -> std::convert::Infallible {
     let mut session = SessionHistory::default();
     let mut asleep = false;
+    let mut unanswered = 0;
 
     loop {
         if asleep {
@@ -102,7 +111,49 @@ pub async fn audio_llm_actor<
         };
         eprintln!("[AudioLLM] memories: {}", memories.len());
 
-        let chunk = audio_in.wait_for_update().await.read_cloned();
+        // A waiting initiative goes first: it was written while Junior was idle (the
+        // initiative actor skips busy moments), so it is older than any waiting audio.
+        let chunk = tokio::select! {
+            biased;
+            initiative = initiative_in.wait_for_update() => {
+                let Some(initiative) = initiative.read_cloned() else { continue };
+                if unanswered >= MAX_UNANSWERED_INITIATIVES {
+                    println!("[AudioLLM] initiative skipped: {unanswered} in a row unanswered");
+                    continue;
+                }
+                unanswered += 1;
+                println!("[AudioLLM] taking the initiative after {} min", initiative.idle_minutes);
+
+                let history = session.recent(Instant::now());
+                thinking_out.write(Thinking { active: true }).await;
+                let result =
+                    AudioPrompt::initiate(&client, initiative.idle_minutes, &history, &memories).await;
+                thinking_out.write(Thinking { active: false }).await;
+
+                match result {
+                    Ok(commands) => {
+                        let junior = spoken_text(&commands);
+                        let goes_to_sleep = commands.iter().any(|c| matches!(c, RobotCommand::Sleep));
+                        commands_out
+                            .write(CommandSequence { commands, seq: initiative.seq })
+                            .await;
+                        if junior.is_some() {
+                            let turn = Turn { user: None, junior };
+                            eprintln!("[AudioLLM] initiative: {turn:?}");
+                            session.push(Instant::now(), turn);
+                        }
+                        if goes_to_sleep {
+                            println!("[AudioLLM] going to sleep");
+                            asleep = true;
+                            sleeping_out.write(Sleeping { active: true }).await;
+                        }
+                    }
+                    Err(e) => eprintln!("[AudioLLM] initiative error: {e}"),
+                }
+                continue;
+            }
+            chunk = audio_in.wait_for_update() => chunk.read_cloned(),
+        };
         // If the check fails, the chunk still goes to the model: better a reply to noise
         // than a deaf robot.
         match LocalListener::speech_ms(&client, &chunk.samples, chunk.sample_rate).await {
@@ -113,6 +164,8 @@ pub async fn audio_llm_actor<
             Ok(_) => {}
             Err(e) => eprintln!("[AudioLLM] speech check error: {e}"),
         }
+        // Someone talked: Junior may take the initiative again later.
+        unanswered = 0;
         println!("[AudioLLM] processing chunk seq={} samples={}", chunk.seq, chunk.samples.len());
         veecle_os::telemetry::info!(
             "AudioLLM: processing chunk",

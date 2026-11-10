@@ -6,11 +6,13 @@
 ///   AudioChunk → [audio_llm_actor] → CommandSequence → [command_executor_actor]
 ///   CaptureState ←──────────────────────────────────────────────────────────────
 ///   CaptureState, Thinking, VoiceActivity, EmotionCue, Sleeping → [display_actor] → LED face
+///   CommandSequence, Sleeping, Thinking, VoiceActivity → [initiative_actor] → Initiative → [audio_llm_actor]
 use junior_veecle::actors::{
     audio_capture::AudioCaptureActor,
     audio_llm::AudioLlmActor,
     command_executor::CommandExecutorActor,
     display::DisplayActor,
+    initiative::InitiativeActor,
 };
 use junior_veecle::llm_client::{LocalListenerClient, Mem0Client, MemoryAwareClient, OpenAiClient};
 
@@ -28,6 +30,7 @@ async fn main() {
             junior_veecle::types::VoiceActivity,
             junior_veecle::types::EmotionCue,
             junior_veecle::types::Sleeping,
+            junior_veecle::types::Initiative,
         ],
 
         actors: [
@@ -39,6 +42,7 @@ async fn main() {
             },
             CommandExecutorActor,
             DisplayActor,
+            InitiativeActor,
         ],
     }
     .await;
