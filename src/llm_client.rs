@@ -425,7 +425,8 @@ impl AudioPrompt for OpenAiClient {
         }));
 
         self.chat_completion(serde_json::json!({
-            "model": "gpt-audio",
+            // gpt-audio-1.5 keeps to the strict `respond` schema.
+            "model": "gpt-audio-1.5",
             "messages": messages,
             "temperature": 0.7,
         }))
