@@ -13,6 +13,10 @@ path = "src/bin/junior-whisper.rs"
 name = "junior-audio"
 path = "src/bin/junior-audio.rs"
 
+[[bin]]
+name = "junior-calendar"
+path = "src/bin/junior-calendar.rs"
+
 [lib]
 name = "junior_veecle"
 path = "src/lib.rs"
@@ -37,6 +41,8 @@ dotenvy = "0.15"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 junior-protocol = { path = "../protocol", features = ["serde"] }
 junior-core = { path = "../core" }
+rrule = "0.14"
+chrono-tz = "0.10"
 
 [dev-dependencies]
 veecle-os-test = "0.1.0"

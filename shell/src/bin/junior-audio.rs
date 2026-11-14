@@ -10,8 +10,9 @@
 ///   BodyCommands, Availability, Thinking, VoiceActivity → [initiative_actor] → Initiative → [junior_actor]
 ///   ReminderChange → [reminder_actor] → Reminders, ReminderDue → [junior_actor]
 ///   [junior_actor] → Availability → [initiative_actor]
+///   [calendar_actor] → Agenda → [junior_actor]
 use junior_veecle::features::{
-    body::CommandExecutorActor, face::DisplayActor, hearing::AudioCaptureActor,
+    body::CommandExecutorActor, calendar::CalendarActor, face::DisplayActor, hearing::AudioCaptureActor,
     initiative::InitiativeActor, junior::JuniorActor, reminders::ReminderActor,
 };
 use junior_veecle::clients::{LocalListenerClient, Mem0Client, MemoryAwareClient, OpenAiClient};
@@ -37,6 +38,7 @@ async fn main() {
             junior_veecle::features::reminders::Reminders,
             junior_veecle::features::reminders::ReminderDue,
             junior_veecle::features::junior::Availability,
+            junior_veecle::features::calendar::Agenda,
         ],
 
         actors: [
@@ -51,6 +53,7 @@ async fn main() {
             DisplayActor,
             InitiativeActor,
             ReminderActor,
+            CalendarActor,
         ],
     }
     .await;

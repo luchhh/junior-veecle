@@ -17,6 +17,7 @@ use std::time::Instant;
 use junior_protocol::Emotion;
 
 use crate::availability::{Availability, Speech};
+use crate::calendar::{self, CalendarEvent};
 use crate::camera::{self, CameraPermission};
 use crate::event::Event;
 use crate::plan::{BodyCommand, Intent, Plan, Remember, Reply, Then};
@@ -50,7 +51,8 @@ pub enum Step {
 pub struct Prompt {
     pub ask: Ask,
     pub history: Vec<Turn>,
-    /// What the model needs to know about right now: the time and the open reminders.
+    /// What the model needs to know about right now: the time, the open reminders and the
+    /// calendar.
     pub context: String,
 }
 
@@ -78,6 +80,8 @@ pub struct Junior {
     camera: CameraPermission,
     /// The open reminders, for the prompt.
     reminders: Vec<Reminder>,
+    /// The events of the coming days, or None without calendars.
+    agenda: Option<Vec<CalendarEvent>>,
     /// The event of the current turn, so `finish_turn` knows the rules for it.
     turn: Option<Event>,
     /// What Junior said in a voice turn, until the transcript of the user completes it.
@@ -102,6 +106,12 @@ impl Junior {
     /// The open reminders, as the reminder actor published them.
     pub fn set_open_reminders(&mut self, reminders: Vec<Reminder>) {
         self.reminders = reminders;
+    }
+
+    /// The events of the coming days, as the calendar actor published them. None: there are
+    /// no calendars, so the prompt doesn't mention them.
+    pub fn set_agenda(&mut self, agenda: Option<Vec<CalendarEvent>>) {
+        self.agenda = agenda;
     }
 
     /// Decision 1: should we ask the model?
@@ -299,7 +309,11 @@ impl Junior {
 
     /// What the model needs to know about right now. Each part comes from its module.
     fn context(&self, now: Now) -> String {
-        [time::context(now.local), reminders::context(&self.reminders)].join("\n")
+        let mut parts = vec![time::context(now.local), reminders::context(&self.reminders)];
+        if let Some(agenda) = &self.agenda {
+            parts.push(calendar::context(agenda, now.local));
+        }
+        parts.join("\n")
     }
 
     /// Keeps what Junior said in a turn without the user in the session.

@@ -4,6 +4,7 @@
 //! decisions. It has no veecle-os, no tokio, no network, no files, and it never reads the
 //! clock. The shell (`junior-veecle`) does the I/O. See `docs/ARCHITECTURE.md`.
 pub mod availability;
+pub mod calendar;
 pub mod camera;
 pub mod event;
 pub mod junior;
@@ -15,6 +16,7 @@ pub mod time;
 pub mod wake;
 
 pub use availability::{Availability, Speech};
+pub use calendar::{CalendarEvent, PartStat};
 pub use event::Event;
 pub use junior::{Ask, Junior, Prompt, Step};
 pub use plan::{BodyCommand, Intent, Move, Plan, Remember, Reply, Sound, Then};

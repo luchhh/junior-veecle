@@ -34,6 +34,7 @@ use crate::features::hearing::AudioChunk;
 use crate::features::initiative::Initiative;
 use super::{Availability, Sleeping, Thinking};
 use crate::features::reminders::{ReminderChange, ReminderDue, Reminders};
+use crate::features::calendar::Agenda;
 
 /// Long-term memories put in the prompt each turn, newest first.
 const MAX_MEMORIES: usize = 100;
@@ -55,6 +56,7 @@ pub async fn junior_actor<
     mut reminder_due_in: Reader<'_, ReminderDue>,
     reminder_change_out: Writer<'_, ReminderChange>,
     availability_out: Writer<'_, Availability>,
+    agenda_in: Reader<'_, Agenda>,
 ) -> std::convert::Infallible {
     let mut junior = Junior::default();
     let mut shell = Shell {
@@ -70,6 +72,7 @@ pub async fn junior_actor<
         reminders_in,
         reminder_change_out,
         change_seq: 0,
+        agenda_in,
     };
 
     loop {
@@ -155,6 +158,7 @@ struct Shell<'a, C> {
     reminders_in: Reader<'a, Reminders>,
     reminder_change_out: Writer<'a, ReminderChange>,
     change_seq: u64,
+    agenda_in: Reader<'a, Agenda>,
 }
 
 impl<C: AudioPrompt + AudioToText + MemoryClient + LocalListener + Camera> Shell<'_, C> {
@@ -164,6 +168,7 @@ impl<C: AudioPrompt + AudioToText + MemoryClient + LocalListener + Camera> Shell
         loop {
             let reminders = self.reminders_in.read(|r: Option<&Reminders>| r.map(|r| r.list.clone()));
             junior.set_open_reminders(reminders.unwrap_or_default());
+            junior.set_agenda(self.agenda_in.read(|a: Option<&Agenda>| a.map(|a| a.events.clone())));
 
             let next = match junior.start_turn(event, now()) {
                 Step::Nothing => None,
