@@ -6,10 +6,19 @@
 ///
 /// On non-Linux platforms (dev) a mock backend is used that calls the
 /// system `say` command on macOS or just prints the text.
+///
+/// Two voices, so it is always clear who talks: Junior's (the model's words, with the
+/// small robot effect) and the system voice (fixed sentences from Junior's code).
 use tokio::io::AsyncWriteExt as _;
 
 #[cfg(target_os = "linux")]
 use crate::audio_device::get_audio_device;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Voice {
+    Junior,
+    System,
+}
 
 pub enum Speaker {
     Piper {
@@ -65,18 +74,18 @@ impl Speaker {
         play_wav(path, device).await;
     }
 
-    pub async fn speak(&self, text: &str) {
+    pub async fn speak(&self, text: &str, voice: Voice) {
         if text.trim().is_empty() {
             return;
         }
-        println!("[Speaker] Speaking: {text}");
+        println!("[Speaker] Speaking ({voice:?}): {text}");
 
         match self {
             Self::Piper { model_path, audio_device } => {
                 speak_piper(text, model_path, *audio_device).await
             }
             Self::OpenAi { client, api_key, audio_device } => {
-                speak_openai(client, api_key, text, *audio_device).await
+                speak_openai(client, api_key, text, voice, *audio_device).await
             }
             Self::Mock => speak_mock(text).await,
         }
@@ -120,17 +129,23 @@ async fn speak_openai(
     client: &reqwest::Client,
     api_key: &str,
     text: &str,
+    voice: Voice,
     audio_device: u32,
 ) {
     let raw_path = "/tmp/robot_speech_raw.wav";
     let speech_path = "/tmp/robot_speech.wav";
 
+    let (tts_voice, instructions) = match voice {
+        // Picked by ear on the robot from all OpenAI voices and three tones; alloy sounded dry.
+        Voice::Junior => ("cedar", "When speaking Spanish, speak like a native speaker with a neutral Latin American accent. Sound warm, lively and expressive, with natural ups and downs in your voice, like a small, cheerful robot pet excited to talk to its best friend. Never sound flat or like you are reading."),
+        // Dry on purpose: an announcement, clearly not Junior.
+        Voice::System => ("alloy", "When speaking Spanish, speak like a native speaker with a neutral Latin American accent. Sound calm, clear and neutral, like a short system announcement."),
+    };
     let body = serde_json::json!({
         "model": "gpt-4o-mini-tts",
-        // Picked by ear on the robot from all OpenAI voices and three tones; alloy sounded dry.
-        "voice": "cedar",
+        "voice": tts_voice,
         "input": text,
-        "instructions": "When speaking Spanish, speak like a native speaker with a neutral Latin American accent. Sound warm, lively and expressive, with natural ups and downs in your voice, like a small, cheerful robot pet excited to talk to its best friend. Never sound flat or like you are reading.",
+        "instructions": instructions,
         "response_format": "wav",
     });
 
@@ -148,7 +163,7 @@ async fn speak_openai(
                     eprintln!("[Speaker] Failed to write WAV: {e}");
                     return;
                 }
-                let path = if robot_voice(raw_path, speech_path).await {
+                let path = if voice == Voice::Junior && robot_voice(raw_path, speech_path).await {
                     speech_path
                 } else {
                     raw_path

@@ -48,19 +48,32 @@ const RESPOND_TOOL: &str = r#"{
             "properties": {
               "type": {
                 "type": "string",
-                "enum": ["forward", "backward", "left", "right", "happy_dance", "happy_birthday_giorgio", "be_quiet", "sleep"]
+                "enum": ["forward", "backward", "left", "right", "happy_dance", "happy_birthday_giorgio", "be_quiet", "sleep", "cancel_reminder"]
               },
               "value": {
                 "type": "number",
-                "description": "Seconds for forward/backward, degrees for left/right, minutes for be_quiet (0 to 60), 0 for the others."
+                "description": "Seconds for forward/backward, degrees for left/right, minutes for be_quiet (0 to 60), the reminder number for cancel_reminder, 0 for the others."
               }
             },
             "required": ["type", "value"],
             "additionalProperties": false
           }
+        },
+        "reminders": {
+          "type": "array",
+          "description": "Reminders the user asked for in this turn, or empty.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "what": { "type": "string", "description": "What to remind, in a few words, in the user's words and language." },
+              "at": { "type": "string", "description": "Local date and time, as YYYY-MM-DD HH:MM." }
+            },
+            "required": ["what", "at"],
+            "additionalProperties": false
+          }
         }
       },
-      "required": ["say", "emotion", "actions"],
+      "required": ["say", "emotion", "actions", "reminders"],
       "additionalProperties": false
     },
     "strict": true
@@ -94,12 +107,14 @@ impl Turn {
 
 /// Ask an AI model something using raw audio as input, returns parsed commands.
 pub trait AudioPrompt: Send + Sync {
+    /// `situation` is the time now and the open reminders (see [crate::reminder::situation]).
     fn ask(
         &self,
         samples: &[f32],
         sample_rate: u32,
         history: &[Turn],
         memories: &[String],
+        situation: &str,
     ) -> impl std::future::Future<Output = Result<Vec<RobotCommand>, ClientError>> + Send;
 
     /// Nobody has talked to Junior for `idle_minutes`: let it start something on its own,
@@ -109,6 +124,16 @@ pub trait AudioPrompt: Send + Sync {
         idle_minutes: u64,
         history: &[Turn],
         memories: &[String],
+        situation: &str,
+    ) -> impl std::future::Future<Output = Result<Vec<RobotCommand>, ClientError>> + Send;
+
+    /// Reminders are due: let Junior say them in its own words. `note` says which.
+    fn remind(
+        &self,
+        note: &str,
+        history: &[Turn],
+        memories: &[String],
+        situation: &str,
     ) -> impl std::future::Future<Output = Result<Vec<RobotCommand>, ClientError>> + Send;
 }
 
@@ -159,8 +184,9 @@ impl<A: AudioPrompt, M: MemoryClient, W: Send + Sync> AudioPrompt for MemoryAwar
         sample_rate: u32,
         history: &[Turn],
         memories: &[String],
+        situation: &str,
     ) -> impl std::future::Future<Output = Result<Vec<RobotCommand>, ClientError>> + Send {
-        self.audio.ask(samples, sample_rate, history, memories)
+        self.audio.ask(samples, sample_rate, history, memories, situation)
     }
 
     fn initiate(
@@ -168,8 +194,19 @@ impl<A: AudioPrompt, M: MemoryClient, W: Send + Sync> AudioPrompt for MemoryAwar
         idle_minutes: u64,
         history: &[Turn],
         memories: &[String],
+        situation: &str,
     ) -> impl std::future::Future<Output = Result<Vec<RobotCommand>, ClientError>> + Send {
-        self.audio.initiate(idle_minutes, history, memories)
+        self.audio.initiate(idle_minutes, history, memories, situation)
+    }
+
+    fn remind(
+        &self,
+        note: &str,
+        history: &[Turn],
+        memories: &[String],
+        situation: &str,
+    ) -> impl std::future::Future<Output = Result<Vec<RobotCommand>, ClientError>> + Send {
+        self.audio.remind(note, history, memories, situation)
     }
 }
 
@@ -348,17 +385,21 @@ impl OpenAiClient {
         }
     }
 
-    /// The system prompt with the memories, then the session so far.
-    fn conversation(&self, history: &[Turn], memories: &[String]) -> Vec<serde_json::Value> {
-        let system_content = if memories.is_empty() {
-            self.system_prompt.clone()
-        } else {
-            format!(
-                "{}\n\n## What you remember (oldest first; a later fact overrides an earlier one):\n{}",
-                self.system_prompt,
+    /// The system prompt with the memories and the situation, then the session so far.
+    fn conversation(
+        &self,
+        history: &[Turn],
+        memories: &[String],
+        situation: &str,
+    ) -> Vec<serde_json::Value> {
+        let mut system_content = self.system_prompt.clone();
+        if !memories.is_empty() {
+            system_content.push_str(&format!(
+                "\n\n## What you remember (oldest first; a later fact overrides an earlier one):\n{}",
                 memories.join("\n")
-            )
-        };
+            ));
+        }
+        system_content.push_str(&format!("\n\n## Now\n{situation}"));
 
         let mut messages = vec![serde_json::json!({ "role": "system", "content": system_content })];
         messages.extend(history.iter().flat_map(Turn::messages));
@@ -407,6 +448,7 @@ impl AudioPrompt for OpenAiClient {
         sample_rate: u32,
         history: &[Turn],
         memories: &[String],
+        situation: &str,
     ) -> Result<Vec<RobotCommand>, ClientError> {
         use base64::Engine as _;
 
@@ -414,7 +456,7 @@ impl AudioPrompt for OpenAiClient {
             base64::engine::general_purpose::STANDARD.encode(encode_wav(samples, sample_rate));
 
 
-        let mut messages = self.conversation(history, memories);
+        let mut messages = self.conversation(history, memories, situation);
 
         messages.push(serde_json::json!({
             "role": "user",
@@ -438,8 +480,9 @@ impl AudioPrompt for OpenAiClient {
         idle_minutes: u64,
         history: &[Turn],
         memories: &[String],
+        situation: &str,
     ) -> Result<Vec<RobotCommand>, ClientError> {
-        let mut messages = self.conversation(history, memories);
+        let mut messages = self.conversation(history, memories, situation);
         // A system note, not a user message: nobody said this.
         messages.push(serde_json::json!({
             "role": "system",
@@ -451,6 +494,26 @@ impl AudioPrompt for OpenAiClient {
         }));
 
         // gpt-audio refuses requests without audio in or out; gpt-4o is its text sibling.
+        self.chat_completion(serde_json::json!({
+            "model": "gpt-4o",
+            "messages": messages,
+            "temperature": 0.7,
+        }))
+        .await
+    }
+
+    async fn remind(
+        &self,
+        note: &str,
+        history: &[Turn],
+        memories: &[String],
+        situation: &str,
+    ) -> Result<Vec<RobotCommand>, ClientError> {
+        let mut messages = self.conversation(history, memories, situation);
+        // A system note, not a user message: nobody said this.
+        messages.push(serde_json::json!({ "role": "system", "content": note }));
+
+        // Like `initiate`: no audio in or out, so gpt-4o.
         self.chat_completion(serde_json::json!({
             "model": "gpt-4o",
             "messages": messages,

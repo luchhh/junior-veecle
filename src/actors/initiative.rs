@@ -11,8 +11,7 @@ use std::time::{Duration, Instant};
 
 use veecle_os::runtime::{Reader, Writer};
 
-use crate::actors::command_executor::Quiet;
-use crate::types::{CommandSequence, Initiative, RobotCommand, Sleeping, Thinking, VoiceActivity};
+use crate::types::{CommandSequence, Initiative, Quiet, Sleeping, Thinking, VoiceActivity};
 
 /// How long Junior waits without activity before taking the initiative, in minutes.
 pub const IDLE_MINUTES: RangeInclusive<u64> = 20..=30;
@@ -70,6 +69,7 @@ pub fn parse_minutes(text: &str) -> Option<RangeInclusive<u64>> {
 pub async fn initiative_actor(
     mut commands_in: Reader<'_, CommandSequence>,
     sleeping_in: Reader<'_, Sleeping>,
+    quiet_in: Reader<'_, Quiet>,
     thinking_in: Reader<'_, Thinking>,
     voice_in: Reader<'_, VoiceActivity>,
     mut initiative_out: Writer<'_, Initiative>,
@@ -84,20 +84,12 @@ pub async fn initiative_actor(
     println!("[Initiative] after {minutes:?} minutes without activity");
 
     let mut timer = IdleTimer::new(Instant::now(), random_delay(&minutes));
-    let mut quiet = Quiet::default();
     let mut seq = 0;
 
     loop {
         tokio::select! {
-            sequence = commands_in.wait_for_update() => {
-                let now = Instant::now();
-                let commands = sequence.read_cloned().map(|s| s.commands).unwrap_or_default();
-                for command in &commands {
-                    if let RobotCommand::BeQuiet { minutes } = command {
-                        quiet.start(*minutes, now);
-                    }
-                }
-                timer.activity(now, random_delay(&minutes));
+            _ = commands_in.wait_for_update() => {
+                timer.activity(Instant::now(), random_delay(&minutes));
             }
             _ = tokio::time::sleep_until(timer.deadline().into()) => {
                 let now = Instant::now();
@@ -108,7 +100,8 @@ pub async fn initiative_actor(
                     timer.retry(now, BUSY_RETRY);
                     continue;
                 }
-                if asleep || quiet.is_quiet(now) {
+                let quiet = quiet_in.read(|q: Option<&Quiet>| q.is_some_and(|q| q.is_quiet(now)));
+                if asleep || quiet {
                     println!("[Initiative] idle, but Junior is asleep or quiet");
                 } else {
                     seq += 1;

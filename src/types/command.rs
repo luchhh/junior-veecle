@@ -30,6 +30,14 @@ pub enum RobotCommand {
     /// Go to sleep after this turn. Handled by the audio actor, which then only listens
     /// locally for the wake-up phrase.
     Sleep,
+    /// Remind the user of `what` at `at` (local time, as the model wrote it). Checked and
+    /// handed to the reminder actor by the audio actor.
+    Remind { what: String, at: String },
+    #[serde(rename = "cancel_reminder")]
+    CancelReminder { id: u64 },
+    /// A fixed sentence from Junior's code, never from the model (e.g. a reminder while
+    /// asleep). Said in the system voice, even while quiet, so it can't be missed.
+    Notice { body: String },
 }
 
 /// Arguments of the `respond` tool: the model's whole answer for one turn.
@@ -39,14 +47,21 @@ struct Response {
     /// One of the emotions, or "none".
     emotion: String,
     actions: Vec<Action>,
+    reminders: Vec<ReminderArgs>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ReminderArgs {
+    what: String,
+    at: String,
 }
 
 #[derive(Debug, Deserialize)]
 struct Action {
     #[serde(rename = "type")]
     kind: ActionKind,
-    /// Seconds for forward/backward, degrees for left/right, minutes for be_quiet,
-    /// unused otherwise.
+    /// Seconds for forward/backward, degrees for left/right, minutes for be_quiet, the
+    /// reminder number for cancel_reminder, unused otherwise.
     value: f64,
 }
 
@@ -61,13 +76,14 @@ enum ActionKind {
     HappyBirthdayGiorgio,
     BeQuiet,
     Sleep,
+    CancelReminder,
 }
 
 impl RobotCommand {
     /// Turns the `respond` tool arguments into commands: the emotion first, so the face
     /// reacts right away, then `be_quiet`, so "you can talk again" isn't itself muted,
-    /// then what to say, then the other actions in order. Empty parts ("" to say, "none"
-    /// emotion, no actions) produce no command.
+    /// then what to say, then the other actions in order, then the reminders. Empty parts
+    /// ("" to say, "none" emotion, no actions) produce no command.
     pub fn from_response(args: &str) -> Result<Vec<Self>, serde_json::Error> {
         let response: Response = serde_json::from_str(args)?;
         let mut commands = Vec::with_capacity(response.actions.len() + 2);
@@ -86,6 +102,9 @@ impl RobotCommand {
             commands.push(RobotCommand::Speak { body: say.to_owned() });
         }
         commands.extend(actions.into_iter().map(Action::into_command));
+        commands.extend(
+            response.reminders.into_iter().map(|r| RobotCommand::Remind { what: r.what, at: r.at }),
+        );
 
         Ok(commands)
     }
@@ -102,6 +121,8 @@ impl Action {
             ActionKind::HappyBirthdayGiorgio => RobotCommand::HappyBirthdayGiorgio,
             ActionKind::BeQuiet => RobotCommand::BeQuiet { minutes: self.value },
             ActionKind::Sleep => RobotCommand::Sleep,
+            // A reminder number is a small whole number; anything else matches no reminder.
+            ActionKind::CancelReminder => RobotCommand::CancelReminder { id: self.value as u64 },
         }
     }
 }

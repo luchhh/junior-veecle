@@ -1,7 +1,6 @@
 use std::time::{Duration, Instant};
 
-use junior_veecle::actors::command_executor::{MAX_QUIET, Quiet};
-use junior_veecle::types::RobotCommand;
+use junior_veecle::types::{MAX_QUIET, Quiet, RobotCommand};
 
 const MINUTE: Duration = Duration::from_secs(60);
 
@@ -42,7 +41,7 @@ fn zero_or_invalid_minutes_end_the_quiet() {
 
 #[test]
 fn be_quiet_action_parses() {
-    let args = r#"{"say":"","emotion":"none","actions":[{"type":"be_quiet","value":15}]}"#;
+    let args = r#"{"reminders":[],"say":"","emotion":"none","actions":[{"type":"be_quiet","value":15}]}"#;
     let cmds = RobotCommand::from_response(args).unwrap();
     assert!(matches!(cmds.as_slice(), [RobotCommand::BeQuiet { minutes }] if *minutes == 15.0));
 }
@@ -50,7 +49,7 @@ fn be_quiet_action_parses() {
 #[test]
 fn be_quiet_comes_before_speech() {
     // "You can talk again": the reply must not be muted by the quiet it ends.
-    let args = r#"{"say":"¡Gracias!","emotion":"none","actions":[
+    let args = r#"{"reminders":[],"say":"¡Gracias!","emotion":"none","actions":[
         {"type":"forward","value":1},
         {"type":"be_quiet","value":0}
     ]}"#;

@@ -14,17 +14,28 @@
 /// waits until someone talks. These turns go into the session, but not into mem0: they
 /// have nothing from the user.
 ///
+/// Every request carries the time now and the open reminders. Reminders the user asks for
+/// go to the reminder actor (see [crate::reminder]); when they are due, the model says them
+/// in its own words. While quiet, or if the model fails, a fixed sentence is said in the
+/// system voice ([RobotCommand::Notice]) instead.
+///
 /// After a `sleep` action, Junior is asleep: each chunk is only transcribed on the
 /// robot (LocalListener) and checked for the wake-up phrase. Nothing goes to the cloud,
-/// no commands run, and nothing is remembered until Junior wakes up.
+/// no commands run, and nothing is remembered until Junior wakes up. A due reminder is
+/// still said, as a fixed sentence in the system voice: only its text goes out, to the voice.
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use chrono::Local;
 use junior_protocol::Emotion;
-use veecle_os::runtime::{InitializedReader, Reader, Writer};
+use veecle_os::runtime::{Reader, Writer};
 
 use crate::llm_client::{AudioPrompt, AudioToText, MemoryClient, Turn, LocalListener};
-use crate::types::{AudioChunk, CommandSequence, Initiative, RobotCommand, Sleeping, Thinking};
+use crate::reminder;
+use crate::types::{
+    AudioChunk, CommandSequence, Initiative, Quiet, ReminderChange, ReminderDue, Reminders,
+    RobotCommand, Sleeping, Thinking,
+};
 use crate::wake;
 
 /// Chunks with less human speech than this (per the local VAD) are noise: a door, a cup,
@@ -70,19 +81,39 @@ pub async fn audio_llm_actor<
     C: AudioPrompt + AudioToText + MemoryClient + LocalListener + 'static,
 >(
     #[init_context] client: C,
-    mut audio_in: InitializedReader<'_, AudioChunk>,
+    // Not an InitializedReader: the actor must start before the first chunk, so that
+    // reminders are said after a restart even if nobody makes a sound.
+    mut audio_in: Reader<'_, AudioChunk>,
     mut commands_out: Writer<'_, CommandSequence>,
     mut thinking_out: Writer<'_, Thinking>,
     mut sleeping_out: Writer<'_, Sleeping>,
     mut initiative_in: Reader<'_, Initiative>,
+    reminders_in: Reader<'_, Reminders>,
+    mut reminder_due_in: Reader<'_, ReminderDue>,
+    mut reminder_change_out: Writer<'_, ReminderChange>,
+    quiet_in: Reader<'_, Quiet>,
 ) -> std::convert::Infallible {
     let mut session = SessionHistory::default();
     let mut asleep = false;
     let mut unanswered = 0;
+    let mut change_seq = 0;
 
     loop {
         if asleep {
-            let chunk = audio_in.wait_for_update().await.read_cloned();
+            let chunk = tokio::select! {
+                biased;
+                due = reminder_due_in.wait_for_update() => {
+                    let Some(due) = due.read_cloned() else { continue };
+                    println!("[AudioLLM] asleep, saying {} reminder(s)", due.reminders.len());
+                    let commands = fixed_reminders(&due);
+                    commands_out.write(CommandSequence { commands, seq: due.seq }).await;
+                    continue;
+                }
+                chunk = audio_in.wait_for_update() => {
+                    let Some(chunk) = chunk.read_cloned() else { continue };
+                    chunk
+                }
+            };
             // The transcript is not logged: while asleep, what is said is private.
             match LocalListener::transcribe_locally(&client, &chunk.samples, chunk.sample_rate).await {
                 Ok(text) if wake::is_wake_phrase(&text) => {
@@ -115,6 +146,43 @@ pub async fn audio_llm_actor<
         // initiative actor skips busy moments), so it is older than any waiting audio.
         let chunk = tokio::select! {
             biased;
+            due = reminder_due_in.wait_for_update() => {
+                let Some(due) = due.read_cloned() else { continue };
+                if quiet_in.read(|q: Option<&Quiet>| q.is_some_and(|q| q.is_quiet(Instant::now()))) {
+                    println!("[AudioLLM] quiet, saying {} reminder(s)", due.reminders.len());
+                    let commands = fixed_reminders(&due);
+                    commands_out.write(CommandSequence { commands, seq: due.seq }).await;
+                    continue;
+                }
+                println!("[AudioLLM] reminding {} reminder(s)", due.reminders.len());
+
+                let history = session.recent(Instant::now());
+                let note = reminder::due_note(&due.reminders, Local::now());
+                thinking_out.write(Thinking { active: true }).await;
+                let result = AudioPrompt::remind(
+                    &client, &note, &history, &memories, &current_situation(&reminders_in),
+                ).await;
+                thinking_out.write(Thinking { active: false }).await;
+
+                let commands = match result {
+                    // The reminder is already off the list, so if the model says nothing
+                    // (e.g. only an emotion), the fixed sentence makes sure it is heard.
+                    Ok(commands) if spoken_text(&commands).is_some() => {
+                        reminder::split(commands, false, Local::now()).0
+                    }
+                    Ok(_) => fixed_reminders(&due),
+                    Err(e) => {
+                        eprintln!("[AudioLLM] remind error: {e}");
+                        fixed_reminders(&due)
+                    }
+                };
+                let junior = spoken_text(&commands);
+                commands_out.write(CommandSequence { commands, seq: due.seq }).await;
+                let turn = Turn { user: None, junior };
+                eprintln!("[AudioLLM] reminded: {turn:?}");
+                session.push(Instant::now(), turn);
+                continue;
+            }
             initiative = initiative_in.wait_for_update() => {
                 let Some(initiative) = initiative.read_cloned() else { continue };
                 if unanswered >= MAX_UNANSWERED_INITIATIVES {
@@ -126,12 +194,14 @@ pub async fn audio_llm_actor<
 
                 let history = session.recent(Instant::now());
                 thinking_out.write(Thinking { active: true }).await;
-                let result =
-                    AudioPrompt::initiate(&client, initiative.idle_minutes, &history, &memories).await;
+                let result = AudioPrompt::initiate(
+                    &client, initiative.idle_minutes, &history, &memories, &current_situation(&reminders_in),
+                ).await;
                 thinking_out.write(Thinking { active: false }).await;
 
                 match result {
                     Ok(commands) => {
+                        let (commands, _) = reminder::split(commands, false, Local::now());
                         let junior = spoken_text(&commands);
                         let goes_to_sleep = commands.iter().any(|c| matches!(c, RobotCommand::Sleep));
                         commands_out
@@ -152,7 +222,10 @@ pub async fn audio_llm_actor<
                 }
                 continue;
             }
-            chunk = audio_in.wait_for_update() => chunk.read_cloned(),
+            chunk = audio_in.wait_for_update() => {
+                let Some(chunk) = chunk.read_cloned() else { continue };
+                chunk
+            }
         };
         // If the check fails, the chunk still goes to the model: better a reply to noise
         // than a deaf robot.
@@ -172,6 +245,7 @@ pub async fn audio_llm_actor<
             seq = format!("{}", chunk.seq)
         );
         let history = session.recent(Instant::now());
+        let situation = current_situation(&reminders_in);
 
         // Transcription runs alongside the request but is only awaited after the commands
         // are out, so it never delays the reply (it is usually, but not always, faster).
@@ -187,6 +261,7 @@ pub async fn audio_llm_actor<
                 chunk.sample_rate,
                 &history,
                 &memories,
+                &situation,
             );
             tokio::pin!(ask);
             loop {
@@ -204,6 +279,14 @@ pub async fn audio_llm_actor<
                     "AudioLLM: commands received",
                     count = format!("{}", commands.len())
                 );
+
+                let (commands, mut change) = reminder::split(commands, true, Local::now());
+                let changes_reminders = !change.is_empty();
+                if changes_reminders {
+                    change_seq += 1;
+                    change.seq = change_seq;
+                    reminder_change_out.write(change).await;
+                }
 
                 let junior = spoken_text(&commands);
                 let goes_to_sleep = commands.iter().any(|c| matches!(c, RobotCommand::Sleep));
@@ -229,9 +312,15 @@ pub async fn audio_llm_actor<
                 let turn = Turn { user, junior };
 
                 if turn.user.is_some() || turn.junior.is_some() {
-                    eprintln!("[AudioLLM] remembering: {turn:?}");
-                    if let Err(e) = MemoryClient::add(&client, &turn).await {
-                        eprintln!("[AudioLLM] mem0 add error: {e}");
+                    // Reminders live in their own list; in mem0 they would never expire and
+                    // look like open reminders long after they were said or cancelled.
+                    if changes_reminders {
+                        eprintln!("[AudioLLM] remembering for this session only: {turn:?}");
+                    } else {
+                        eprintln!("[AudioLLM] remembering: {turn:?}");
+                        if let Err(e) = MemoryClient::add(&client, &turn).await {
+                            eprintln!("[AudioLLM] mem0 add error: {e}");
+                        }
                     }
                     session.push(Instant::now(), turn);
                 }
@@ -251,12 +340,27 @@ pub async fn audio_llm_actor<
     }
 }
 
-/// Everything Junior says in this turn, joined into one line.
+/// The time now and the open reminders, for the prompt.
+fn current_situation(reminders_in: &Reader<'_, Reminders>) -> String {
+    reminders_in.read(|r: Option<&Reminders>| {
+        reminder::situation(Local::now(), r.map(|r| r.list.as_slice()).unwrap_or_default())
+    })
+}
+
+/// The due reminders as fixed sentences in the system voice, for when Junior can't say them.
+fn fixed_reminders(due: &ReminderDue) -> Vec<RobotCommand> {
+    due.reminders
+        .iter()
+        .map(|r| RobotCommand::Notice { body: reminder::fixed_sentence(r) })
+        .collect()
+}
+
+/// Everything said in this turn, in both voices, joined into one line.
 fn spoken_text(commands: &[RobotCommand]) -> Option<String> {
     let said: Vec<&str> = commands
         .iter()
         .filter_map(|c| match c {
-            RobotCommand::Speak { body } => Some(body.as_str()),
+            RobotCommand::Speak { body } | RobotCommand::Notice { body } => Some(body.as_str()),
             _ => None,
         })
         .collect();

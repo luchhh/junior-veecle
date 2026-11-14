@@ -7,12 +7,15 @@
 ///   CaptureState ←──────────────────────────────────────────────────────────────
 ///   CaptureState, Thinking, VoiceActivity, EmotionCue, Sleeping → [display_actor] → LED face
 ///   CommandSequence, Sleeping, Thinking, VoiceActivity → [initiative_actor] → Initiative → [audio_llm_actor]
+///   ReminderChange → [reminder_actor] → Reminders, ReminderDue → [audio_llm_actor]
+///   [command_executor_actor] → Quiet → [audio_llm_actor], [initiative_actor]
 use junior_veecle::actors::{
     audio_capture::AudioCaptureActor,
     audio_llm::AudioLlmActor,
     command_executor::CommandExecutorActor,
     display::DisplayActor,
     initiative::InitiativeActor,
+    reminders::ReminderActor,
 };
 use junior_veecle::llm_client::{LocalListenerClient, Mem0Client, MemoryAwareClient, OpenAiClient};
 
@@ -31,6 +34,10 @@ async fn main() {
             junior_veecle::types::EmotionCue,
             junior_veecle::types::Sleeping,
             junior_veecle::types::Initiative,
+            junior_veecle::types::ReminderChange,
+            junior_veecle::types::Reminders,
+            junior_veecle::types::ReminderDue,
+            junior_veecle::types::Quiet,
         ],
 
         actors: [
@@ -43,6 +50,7 @@ async fn main() {
             CommandExecutorActor,
             DisplayActor,
             InitiativeActor,
+            ReminderActor,
         ],
     }
     .await;

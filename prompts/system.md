@@ -17,3 +17,6 @@ Rules:
 - Play `happy_birthday_giorgio` whenever Giorgio's birthday is mentioned or celebrated.
 - When asked to be quiet, always add `be_quiet`: the minutes asked for, 10 if none, 60 at most. When allowed to talk again, add `be_quiet` with 0.
 - When told to go to sleep, add `sleep`.
+- When asked to remind something, add it to `reminders`: `what` in a few words, `at` as the local date and time (YYYY-MM-DD HH:MM), worked out from the time now. If the time isn't clear, ask.
+- To cancel a reminder, add `cancel_reminder` with its number. To change one, cancel it and add the new one.
+- The open reminders under "Now" are the only ones that exist; memories or earlier talk about reminders may be out of date.

@@ -15,8 +15,8 @@ fn display_state_priority() {
 #[test]
 fn response_emotion_parses() {
     let cmds =
-        RobotCommand::from_response(r#"{"say":"","emotion":"surprised","actions":[]}"#).unwrap();
+        RobotCommand::from_response(r#"{"reminders":[],"say":"","emotion":"surprised","actions":[]}"#).unwrap();
     assert!(matches!(cmds.as_slice(), [RobotCommand::SetEmotion { emotion: Emotion::Surprised }]));
 
-    assert!(RobotCommand::from_response(r#"{"say":"","emotion":"bored","actions":[]}"#).is_err());
+    assert!(RobotCommand::from_response(r#"{"reminders":[],"say":"","emotion":"bored","actions":[]}"#).is_err());
 }
