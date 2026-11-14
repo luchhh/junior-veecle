@@ -1,4 +1,7 @@
 /// Something that happened, and what Junior may do in the turn it starts.
+use chrono::{DateTime, Local};
+
+use crate::calendar::CalendarEvent;
 use crate::reminders::Reminder;
 
 /// A fact, named in the past tense. What the core doesn't need (the audio, the photo) stays
@@ -22,6 +25,9 @@ pub enum Event {
     MeetingStarted,
     /// The meeting ended, and its grace time too: Junior wakes up.
     MeetingEnded,
+    /// The alert time of these events came (see [CalendarEvent::alert_times]): Junior tells
+    /// the user they are coming. `at` is the alert time, so the next alerts come after it.
+    Upcoming { at: DateTime<Local>, events: Vec<CalendarEvent> },
 }
 
 /// Who may do what: the event of a turn decides which requests of the model count.
@@ -31,7 +37,8 @@ pub enum Event {
 /// | `UserSpoke`    | yes              | yes              | if allowed  | yes   |
 /// | `NobodyTalked` | no               | no               | if allowed  | yes   |
 /// | `ReminderDue`  | no               | no               | no          | no    |
-/// | `PhotoTaken`   | no               | no               | no          | no    |
+/// | `Upcoming`     | no               | no               | no          | no    |
+/// | `PhotoTaken`  | no               | no               | no          | no    |
 ///
 /// When Junior can't talk freely ([Speech::SystemVoice]), or the user is in a meeting
 /// ([Speech::Brief]):
@@ -40,6 +47,7 @@ pub enum Event {
 /// |------------------|--------------------------------------------|--------------------------------------------------|
 /// | `NobodyTalked`   | dropped                                    | dropped                                          |
 /// | `ReminderDue`    | a fixed sentence: "Recordatorio: la ropa." | "Recordatorio.", and postponed to the meeting's end |
+/// | `Upcoming`       | a fixed sentence: "Dentista en 1 hora."    | "Evento.", and announced when the meeting ends, if it hasn't started |
 /// | `CameraTimedOut` | a fixed sentence: "Cámara apagada."        | can't happen: the camera turns off when a meeting starts |
 ///
 /// [Speech::SystemVoice]: crate::Speech::SystemVoice

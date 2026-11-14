@@ -122,46 +122,21 @@ Anything that must survive a restart is saved by the actor that owns it, not onl
 
 ## `Event`: something that happened
 
-Each event is a fact, named in the past tense:
+Each event is a fact, named in the past tense (`UserSpoke`, `ReminderDue`, `MeetingStarted`). The list is in `core/src/event.rs`. What the core doesn't need, the audio and the photo, stays in the shell with the event.
 
-```rust
-enum Event {
-    UserSpoke { speech_ms: Option<u64> },   // None: the speech check failed
-    NobodyTalked { minutes: u64 },
-    ReminderDue(Vec<Reminder>),
-    CameraTimedOut,
-    PhotoTaken,
-    HeardWhileAsleep(String),
-    MeetingStarted,                         // from the calendar: Junior sleeps through it
-    MeetingEnded,
-}
-```
+Events come from three places:
 
-What the core doesn't need, the audio and the photo, stays in the shell with the event.
-
-The meeting events come from time passing: `Junior` knows the agenda and says when the next one is (`next_meeting_event`); the junior actor waits for it.
-
-Some events are a result of an earlier step. `Plan.then = Look` makes the shell take a photo, which comes back as `PhotoTaken`. `CheckWakePhrase` makes the shell transcribe on the robot, which comes back as `HeardWhileAsleep`.
+- **Another actor** writes a slot: the user spoke, a reminder is due, nobody talked for a while.
+- **Time passes**: `Junior` says when its next timed event is (e.g. `next_calendar_event`), and the junior actor waits for it. The core has no clock, so it can't wake itself up.
+- **An earlier step**: `Plan.then = Look` makes the shell take a photo, which comes back as `PhotoTaken`. `CheckWakePhrase` makes the shell transcribe on the robot, which comes back as `HeardWhileAsleep`.
 
 ### Who may do what
 
-The event decides which requests of the model count:
-
-| Event | Change reminders | Allow the camera | Look | Sleep |
-|---|---|---|---|---|
-| `UserSpoke` | yes | yes | if allowed | yes |
-| `NobodyTalked` | no | no | if allowed | yes |
-| `ReminderDue`, `PhotoTaken` | no | no | no | no |
+The event decides which requests of the model count. Only someone talking may change reminders or allow the camera; events nobody asked for (a due reminder, a photo) can't make Junior look or sleep. The table per event is on `Event` in `core/src/event.rs`.
 
 ### When Junior can't talk freely
 
-Each event says what happens when `Availability` is not `Free`:
-
-| Event | `SystemVoice` | `Brief` (in a meeting) |
-|---|---|---|
-| `NobodyTalked` | drop it | drop it |
-| `ReminderDue` | a fixed sentence in the system voice | "Recordatorio.", and the reminder is postponed to the end of the meeting |
-| `CameraTimedOut` | a fixed sentence: "Cámara apagada." | can't happen: the camera turns off when a meeting starts |
+Each event also says what happens when `Availability` is not `Free`: dropped, a fixed sentence in the system voice instead of the model, or, in a meeting, the shortest sentence and the rest for after it. The table per event is on `Event` too.
 
 ---
 

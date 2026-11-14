@@ -1,7 +1,8 @@
 /// Junior — calendar check.
 ///
-/// Reads the calendars in `JUNIOR_CALENDARS` (or `.env`) and prints what the model sees, to
-/// check them without running Junior, on the laptop or on the robot:
+/// Reads the calendars in `JUNIOR_CALENDARS` (or `.env`) and prints what the model sees and
+/// when Junior announces each event, to check them without running Junior, on the laptop or
+/// on the robot:
 ///
 /// ```sh
 /// cargo run --bin junior-calendar
@@ -31,4 +32,12 @@ async fn main() {
         }
     }
     println!("\n{}", junior_core::calendar::context(&agenda, now));
+
+    // When Junior will announce each event.
+    println!("\nAlerts:");
+    for event in agenda.iter().filter(|e| e.start > now) {
+        for at in event.alert_times() {
+            println!("- {}: {}", at.format("%A %Y-%m-%d %H:%M"), junior_core::calendar::upcoming_sentence(event, at));
+        }
+    }
 }

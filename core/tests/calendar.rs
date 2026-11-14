@@ -89,7 +89,7 @@ fn the_prompt_shows_the_calendar_only_with_calendars() {
     let Step::AskModel(prompt) = junior.start_turn(Event::PhotoTaken, t0()) else { panic!() };
     assert!(!prompt.context.contains("Calendar"), "{}", prompt.context);
 
-    junior.set_agenda(Some(vec![meeting("Daily", "2026-11-13 10:30", "2026-11-13 10:45")]));
+    junior.set_agenda(Some(vec![meeting("Daily", "2026-11-13 10:30", "2026-11-13 10:45")]), t0().local);
     let Step::AskModel(prompt) = junior.start_turn(Event::PhotoTaken, t0()) else { panic!() };
     assert!(prompt.context.ends_with("- Friday 2026-11-13 10:30-10:45: Daily (meeting)"), "{}", prompt.context);
 }

@@ -905,3 +905,50 @@ fn meeting_now() -> CalendarEvent {
         location: None,
     }
 }
+
+#[test]
+fn junior_announces_a_coming_event() {
+    let calls = Arc::new(Mutex::new(Calls::default()));
+    let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false, mem0_hangs_after: None };
+    // Junior waits for the alert with a tokio timer.
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+    runtime.block_on(veecle_os_test::execute! {
+        store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda],
+
+        actors: [
+            JuniorActor<MockClient>: mock,
+        ],
+
+        validation: async |
+            mut _audio: Writer<'a, AudioChunk>,
+            mut commands_in: Reader<'a, BodyCommands>,
+            mut taken_out: Writer<'a, BodyTaken>,
+            mut _thinking: Reader<'a, Thinking>,
+            mut _sleeping: Reader<'a, Sleeping>,
+            mut _initiative: Writer<'a, Initiative>,
+            mut _reminders: Writer<'a, Reminders>,
+            mut _due: Writer<'a, ReminderDue>,
+            mut _changes: Reader<'a, ReminderChange>,
+            mut _availability: Reader<'a, Availability>,
+            mut agenda_out: Writer<'a, Agenda>,
+        | {
+            // Announced 5 minutes before: in a second.
+            let start = chrono::Local::now() + chrono::TimeDelta::minutes(5) + chrono::TimeDelta::seconds(1);
+            let dentist = CalendarEvent {
+                title: "Dentista".into(),
+                start,
+                end: start + chrono::TimeDelta::hours(1),
+                others: 0,
+                mine: None,
+                ..meeting_now()
+            };
+            agenda_out.write(Agenda { events: vec![dentist] }).await;
+            let sequence = take(&mut commands_in, &mut taken_out).await;
+            assert_eq!(said(&sequence), ["¡Oye, la ropa!"]);
+        },
+    });
+
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.remind_notes.len(), 1);
+    assert!(calls.remind_notes[0].contains("- Dentista at"), "{}", calls.remind_notes[0]);
+}

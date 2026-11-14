@@ -17,6 +17,9 @@
 /// - During a meeting on the calendar ([Agenda]), Junior sleeps, so the meeting never goes to
 ///   the cloud; it wakes up by itself when the meeting ends. A reminder due in a meeting is
 ///   only "Recordatorio.", and goes back to the reminder actor for after the meeting.
+/// - Before an event on the calendar (5 minutes, an hour if it has a place, or what its
+///   description asks for), the model tells the user it is coming; while quiet or asleep, a
+///   fixed sentence. In a meeting, only "Evento.", and the alert waits for its end.
 ///
 /// Thinking is set for as long as a request is in flight. The commands go out through an
 /// [Outbox]: they wait until the executor took the previous ones, so a quick second plan
@@ -106,11 +109,11 @@ pub async fn junior_actor<
                 continue;
             }
             agenda = shell.agenda_in.wait_for_update() => {
-                junior.set_agenda(agenda.read_cloned().map(|a| a.events));
+                junior.set_agenda(agenda.read_cloned().map(|a| a.events), Local::now());
                 continue;
             }
             // Before the reminders: when a meeting ends, Junior wakes up before it says them.
-            event = at_meeting_time(junior.next_meeting_event(Local::now())) => break (event, Payload::None),
+            event = at_calendar_time(junior.next_calendar_event(Local::now())) => break (event, Payload::None),
             due = reminder_due_in.wait_for_update() => {
                 let Some(due) = due.read_cloned() else { continue };
                 break (Event::ReminderDue(due.reminders), Payload::None);
@@ -314,7 +317,7 @@ impl<C: AudioPrompt + AudioToText + MemoryClient + LocalListener + Camera> Shell
                 println!("[Junior] taking the initiative after {idle_minutes} min");
                 AudioPrompt::initiate(client, *idle_minutes, &history, memories, &context).await
             }
-            (Ask::Reminders { note }, _) => AudioPrompt::remind(client, note, &history, memories, &context).await,
+            (Ask::Reminders { note } | Ask::Upcoming { note }, _) => AudioPrompt::remind(client, note, &history, memories, &context).await,
             (Ask::Photo, Payload::Photo(jpeg)) => AudioPrompt::look(client, jpeg, &history, memories, &context).await,
             (Ask::Audio | Ask::Photo, _) => Err(format!("nothing to send for {ask:?}").into()),
         };
@@ -396,10 +399,10 @@ fn now() -> Now {
     Now { instant: Instant::now(), local: Local::now() }
 }
 
-/// Resolves with the calendar's event at its time; never, without one. Wall-clock time, so it
-/// never sleeps more than a minute at once: a clock jump (e.g. the time sync after a boot)
-/// costs at most that.
-async fn at_meeting_time(next: Option<(DateTime<Local>, Event)>) -> Event {
+/// Resolves with the calendar's event (a meeting starts or ends, an alert) at its time; never,
+/// without one. Wall-clock time, so it never sleeps more than a minute at once: a clock jump
+/// (e.g. the time sync after a boot) costs at most that.
+async fn at_calendar_time(next: Option<(DateTime<Local>, Event)>) -> Event {
     let Some((at, event)) = next else { return std::future::pending().await };
     while let Ok(left) = (at - Local::now()).to_std() {
         if left.is_zero() {

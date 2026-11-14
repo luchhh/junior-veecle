@@ -41,7 +41,8 @@ pub trait AudioPrompt: Send + Sync {
         context: &str,
     ) -> impl std::future::Future<Output = Result<Reply, ClientError>> + Send;
 
-    /// Reminders are due: let Junior say them in its own words. `note` says which.
+    /// Reminders are due, or events are coming: let Junior say so in its own words. `note`
+    /// says which.
     fn remind(
         &self,
         note: &str,

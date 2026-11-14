@@ -12,7 +12,7 @@ use junior_protocol::Emotion;
 /// A Junior with the Daily from 18:55 to 19:10; it lasts until 19:25 with the grace time.
 fn with_daily() -> Junior {
     let mut junior = Junior::default();
-    junior.set_agenda(Some(vec![meeting("Daily", "2026-11-12 18:55", "2026-11-12 19:10")]));
+    junior.set_agenda(Some(vec![meeting("Daily", "2026-11-12 18:55", "2026-11-12 19:10")]), t0().local);
     junior
 }
 
@@ -43,13 +43,13 @@ fn a_meeting_lasts_until_its_end_and_the_grace_time() {
 #[test]
 fn junior_sleeps_through_a_meeting_and_wakes_up_after_it() {
     let mut junior = with_daily();
-    assert_eq!(junior.next_meeting_event(t0().local), Some((at("2026-11-12 18:55"), Event::MeetingStarted)));
+    assert_eq!(junior.next_calendar_event(t0().local), Some((at("2026-11-12 18:55"), Event::MeetingStarted)));
 
     let in_meeting = after(t0(), 4);
     assert_eq!(junior.start_turn(Event::MeetingStarted, in_meeting), Step::Nothing);
     assert!(junior.is_asleep());
     assert_eq!(junior.availability().speech(in_meeting.instant), Speech::Brief);
-    assert_eq!(junior.next_meeting_event(in_meeting.local), Some((at("2026-11-12 19:25"), Event::MeetingEnded)));
+    assert_eq!(junior.next_calendar_event(in_meeting.local), Some((at("2026-11-12 19:25"), Event::MeetingEnded)));
 
     // Nothing it hears goes to the cloud, and it takes no initiative.
     assert_eq!(junior.start_turn(spoke(), in_meeting), Step::CheckWakePhrase);
@@ -63,7 +63,7 @@ fn junior_sleeps_through_a_meeting_and_wakes_up_after_it() {
     assert_eq!(junior.start_turn(Event::MeetingEnded, ended), happy());
     assert!(!junior.is_asleep());
     assert_eq!(junior.availability().speech(ended.instant), Speech::Free);
-    assert_eq!(junior.next_meeting_event(ended.local), None);
+    assert_eq!(junior.next_calendar_event(ended.local), None);
 }
 
 #[test]
@@ -71,7 +71,7 @@ fn a_meeting_going_on_puts_junior_to_sleep_at_once() {
     // E.g. after a restart in the middle of the Daily.
     let mut junior = with_daily();
     let now = after(t0(), 10);
-    assert_eq!(junior.next_meeting_event(now.local), Some((now.local, Event::MeetingStarted)));
+    assert_eq!(junior.next_calendar_event(now.local), Some((now.local, Event::MeetingStarted)));
     junior.start_turn(Event::MeetingStarted, now);
     assert!(junior.is_asleep());
 }
@@ -115,21 +115,25 @@ fn woken_up_in_a_meeting_junior_stays_awake_until_it_ends() {
     junior.set_agenda(Some(vec![
         meeting("Daily", "2026-11-12 18:55", "2026-11-12 19:10"),
         meeting("Planning", "2026-11-12 20:00", "2026-11-12 21:00"),
-    ]));
+    ]), t0().local);
     junior.start_turn(Event::MeetingStarted, after(t0(), 4));
 
     let woken = after(t0(), 8);
     let step = junior.start_turn(Event::HeardWhileAsleep("Junior, despierta".into()), woken);
     assert_eq!(step, happy());
     assert_eq!(junior.availability().speech(woken.instant), Speech::Free);
-    assert_eq!(junior.next_meeting_event(woken.local), Some((at("2026-11-12 19:25"), Event::MeetingStarted)));
+    assert_eq!(junior.next_calendar_event(woken.local), Some((at("2026-11-12 19:25"), Event::MeetingStarted)));
     assert_eq!(junior.start_turn(Event::MeetingStarted, woken), Step::Nothing);
     assert!(!junior.is_asleep());
 
     // The Daily is over; the Planning sends it to sleep again.
     let later = after(t0(), 34);
     assert_eq!(junior.start_turn(Event::MeetingStarted, later), Step::Nothing);
-    assert_eq!(junior.next_meeting_event(later.local), Some((at("2026-11-12 20:00"), Event::MeetingStarted)));
+    // First its alert, 5 minutes before.
+    let Some((alert, upcoming)) = junior.next_calendar_event(later.local) else { panic!() };
+    assert_eq!(alert, at("2026-11-12 19:55"));
+    assert!(matches!(junior.start_turn(upcoming, after(t0(), 64)), Step::AskModel(_)));
+    assert_eq!(junior.next_calendar_event(after(t0(), 64).local), Some((at("2026-11-12 20:00"), Event::MeetingStarted)));
     junior.start_turn(Event::MeetingStarted, after(t0(), 69));
     assert!(junior.is_asleep());
 }
@@ -151,7 +155,7 @@ fn asleep_before_the_meeting_junior_is_brief_in_it_and_asleep_after_it() {
 #[test]
 fn the_camera_turns_off_when_a_meeting_starts() {
     let mut junior = with_camera(t0());
-    junior.set_agenda(Some(vec![meeting("Daily", "2026-11-12 18:55", "2026-11-12 19:10")]));
+    junior.set_agenda(Some(vec![meeting("Daily", "2026-11-12 18:55", "2026-11-12 19:10")]), t0().local);
     let step = junior.start_turn(Event::MeetingStarted, after(t0(), 4));
     assert_eq!(step, Step::Say(vec![BodyCommand::Notice(CAMERA_OFF.into())].into()));
     assert_eq!(junior.camera_until(), None);
@@ -163,12 +167,12 @@ fn a_cancelled_meeting_wakes_junior_up() {
     let now = after(t0(), 10);
     junior.start_turn(Event::MeetingStarted, now);
 
-    junior.set_agenda(Some(vec![]));
-    assert_eq!(junior.next_meeting_event(now.local), Some((now.local, Event::MeetingEnded)));
+    junior.set_agenda(Some(vec![]), t0().local);
+    assert_eq!(junior.next_calendar_event(now.local), Some((now.local, Event::MeetingEnded)));
     assert_eq!(junior.start_turn(Event::MeetingEnded, now), happy());
 }
 
 #[test]
 fn without_calendars_nothing_changes() {
-    assert_eq!(Junior::default().next_meeting_event(t0().local), None);
+    assert_eq!(Junior::default().next_calendar_event(t0().local), None);
 }

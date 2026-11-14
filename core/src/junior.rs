@@ -67,6 +67,8 @@ pub enum Ask {
     Initiative { idle_minutes: u64 },
     /// Say the due reminders; `note` says which.
     Reminders { note: String },
+    /// Tell the user about coming events; `note` says which.
+    Upcoming { note: String },
     /// React to the photo.
     Photo,
 }
@@ -98,6 +100,11 @@ pub struct Junior {
     reminders: Vec<Reminder>,
     /// The events of the coming days, or None without calendars.
     agenda: Option<Vec<CalendarEvent>>,
+    /// The alerts up to then were announced (or dropped); set with the first agenda, so
+    /// alerts before a restart aren't announced again.
+    alerted_until: Option<DateTime<Local>>,
+    /// Events whose alert came in a meeting: announced when it ends, if they haven't started.
+    held_back: Vec<CalendarEvent>,
     /// The event of the current turn, so `finish_turn` knows the rules for it.
     turn: Option<Event>,
     /// What Junior said in a voice turn, until the transcript of the user completes it.
@@ -125,15 +132,35 @@ impl Junior {
     }
 
     /// The events of the coming days, as the calendar actor published them. None: there are
-    /// no calendars, so the prompt doesn't mention them.
-    pub fn set_agenda(&mut self, agenda: Option<Vec<CalendarEvent>>) {
+    /// no calendars, so the prompt doesn't mention them. Alerts are announced from the first
+    /// agenda on (`now`).
+    pub fn set_agenda(&mut self, agenda: Option<Vec<CalendarEvent>>, now: DateTime<Local>) {
+        if agenda.is_some() {
+            self.alerted_until.get_or_insert(now);
+        }
         self.agenda = agenda;
     }
 
     /// The next time the calendar changes something for Junior: when a meeting starts (or
-    /// now, if one is going on), or when the one it sleeps through ends. The shell waits for it
-    /// and comes back with the event.
-    pub fn next_meeting_event(&self, now: DateTime<Local>) -> Option<(DateTime<Local>, Event)> {
+    /// now, if one is going on), when the one it sleeps through ends, or when events must be
+    /// announced. The shell waits for it and comes back with the event.
+    pub fn next_calendar_event(&self, now: DateTime<Local>) -> Option<(DateTime<Local>, Event)> {
+        let alerted_until = self.alerted_until?;
+        let alert = self
+            .agenda
+            .as_deref()
+            .and_then(|agenda| calendar::next_alert(agenda, alerted_until, now))
+            .map(|(at, events)| (at, Event::Upcoming { at, events }));
+        // The alerts that came in the meeting, now that it is over.
+        let held_back: Vec<CalendarEvent> =
+            self.held_back.iter().filter(|e| !self.in_meeting() && e.start > now).cloned().collect();
+        let held_back =
+            (!held_back.is_empty()).then_some((now, Event::Upcoming { at: alerted_until, events: held_back }));
+        // At the same time, the meeting starts first, and the alerts wait for its end.
+        [self.next_meeting_event(now), held_back, alert].into_iter().flatten().min_by_key(|(at, _)| *at)
+    }
+
+    fn next_meeting_event(&self, now: DateTime<Local>) -> Option<(DateTime<Local>, Event)> {
         let agenda = self.agenda.as_deref()?;
         match self.sleep {
             // Now, if the meeting was cancelled or moved.
@@ -217,6 +244,25 @@ impl Junior {
                 return Step::Say(fixed_reminders(due));
             }
             Event::ReminderDue(due) => Ask::Reminders { note: reminders::due_note(due, now.local) },
+            Event::Upcoming { at, events } => {
+                self.alerted_until = self.alerted_until.max(Some(*at));
+                let titles: Vec<&str> = events.iter().map(|e| e.title.as_str()).collect();
+                // Held back until now, or for later; those that started are too late.
+                self.held_back.retain(|e| !events.contains(e) && e.start > now.local);
+                match speech {
+                    // Only "Evento." in a meeting; the events are announced after it.
+                    Speech::Brief => {
+                        println!("[Calendar] in a meeting, announced after it: {titles:?}");
+                        self.held_back.extend(events.iter().cloned());
+                        return Step::Say(vec![BodyCommand::Notice(calendar::IN_MEETING.into())].into());
+                    }
+                    Speech::SystemVoice => {
+                        println!("[Calendar] can't talk freely, announcing {titles:?}");
+                        return Step::Say(fixed_upcoming(events, now.local));
+                    }
+                    Speech::Free => Ask::Upcoming { note: calendar::upcoming_note(events, now.local) },
+                }
+            }
             Event::PhotoTaken => Ask::Photo,
             // Said like when it started, in the system voice.
             Event::CameraTimedOut => {
@@ -241,12 +287,12 @@ impl Junior {
             eprintln!("[Junior] a reply without a turn, dropped");
             return Plan::default();
         };
-        // The reminder is already off the list, so if the model says nothing (e.g. only an
-        // emotion), the fixed sentence makes sure it is heard.
-        if let Event::ReminderDue(due) = &event
-            && !reply.intents.iter().any(|i| matches!(i, Intent::Say(_)))
+        // The reminder is already off the list (the alert won't come again), so if the model
+        // says nothing (e.g. only an emotion), the fixed sentence makes sure it is heard.
+        if !reply.intents.iter().any(|i| matches!(i, Intent::Say(_)))
+            && let Some(plan) = fixed(&event, now)
         {
-            return self.remember_junior(fixed_reminders(due), now);
+            return self.remember_junior(plan, now);
         }
 
         let mut changes_quiet = false;
@@ -350,12 +396,12 @@ impl Junior {
         }
     }
 
-    /// The model failed. A due reminder is still said, as a fixed sentence; anything else is
-    /// dropped.
+    /// The model failed. A due reminder or a coming event is still said, as a fixed sentence;
+    /// anything else is dropped.
     pub fn model_failed(&mut self, now: Now) -> Plan {
-        match self.turn.take() {
-            Some(Event::ReminderDue(due)) => self.remember_junior(fixed_reminders(&due), now),
-            _ => Plan::default(),
+        match self.turn.take().and_then(|event| fixed(&event, now)) {
+            Some(plan) => self.remember_junior(plan, now),
+            None => Plan::default(),
         }
     }
 
@@ -431,10 +477,25 @@ impl Junior {
     }
 }
 
+/// What must be heard even if the model says nothing: the fixed sentences for the event's
+/// reminders or coming events.
+fn fixed(event: &Event, now: Now) -> Option<Plan> {
+    match event {
+        Event::ReminderDue(due) => Some(fixed_reminders(due)),
+        Event::Upcoming { events, .. } => Some(fixed_upcoming(events, now.local)),
+        _ => None,
+    }
+}
+
 /// The due reminders as fixed sentences in the system voice, for when Junior can't say them.
 fn fixed_reminders(due: &[Reminder]) -> Plan {
     Plan {
         body: due.iter().map(|r| BodyCommand::Notice(reminders::fixed_sentence(r))).collect(),
         ..Plan::default()
     }
+}
+
+/// The coming events as fixed sentences in the system voice: "Dentista en 1 hora."
+fn fixed_upcoming(events: &[CalendarEvent], now: DateTime<Local>) -> Plan {
+    events.iter().map(|e| BodyCommand::Notice(calendar::upcoming_sentence(e, now))).collect::<Vec<_>>().into()
 }
