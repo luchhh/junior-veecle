@@ -1,0 +1,13 @@
+[package]
+name = "junior-core"
+version = "0.1.0"
+edition = "2024"
+
+# Junior's rules: plain Rust, no veecle-os, no tokio, no network, no files. The core never
+# reads the clock: `now` is a parameter (chrono's "clock" feature is only for `Local`).
+# See docs/ARCHITECTURE.md.
+[dependencies]
+junior-protocol = { path = "../protocol", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }

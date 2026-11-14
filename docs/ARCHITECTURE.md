@@ -64,7 +64,7 @@ if let Step::AskModel(prompt) = step {
 enum Step {
     AskModel(Prompt),
     Say(Vec<BodyCommand>),      // a fixed sentence; the model is not asked
-    CheckWakePhrase(Audio),     // transcribe on the robot only
+    CheckWakePhrase,            // transcribe on the robot only
     Nothing,                    // dropped
 }
 ```
@@ -126,14 +126,16 @@ Each event is a fact, named in the past tense:
 
 ```rust
 enum Event {
-    UserSpoke { audio: Audio, speech_ms: u64 },
+    UserSpoke { speech_ms: Option<u64> },   // None: the speech check failed
     NobodyTalked { minutes: u64 },
     ReminderDue(Vec<Reminder>),
     CameraTimedOut,
-    PhotoTaken(Jpeg),
+    PhotoTaken,
     HeardWhileAsleep(String),
 }
 ```
+
+What the core doesn't need, the audio and the photo, stays in the shell with the event.
 
 Some events are a result of an earlier step. `Plan.then = Look` makes the shell take a photo, which comes back as `PhotoTaken`. `CheckWakePhrase` makes the shell transcribe on the robot, which comes back as `HeardWhileAsleep`.
 
@@ -141,11 +143,11 @@ Some events are a result of an earlier step. `Plan.then = Look` makes the shell 
 
 The event decides which requests of the model count:
 
-| Event | Change reminders | Allow the camera | Look |
-|---|---|---|---|
-| `UserSpoke` | yes | yes | if allowed |
-| `NobodyTalked`, `ReminderDue` | no | no | if allowed |
-| `PhotoTaken` | no | no | no |
+| Event | Change reminders | Allow the camera | Look | Sleep |
+|---|---|---|---|---|
+| `UserSpoke` | yes | yes | if allowed | yes |
+| `NobodyTalked` | no | no | if allowed | yes |
+| `ReminderDue`, `PhotoTaken` | no | no | no | no |
 
 ### When Junior can't talk freely
 
@@ -256,18 +258,28 @@ The core needs none of them, because it does no I/O.
 ## Layout
 
 ```
-core/                  junior-core: no veecle-os, no tokio
-  junior.rs            Junior, start_turn, finish_turn, Step
-  event.rs             Event, who may do what, what happens when Junior can't talk
-  plan.rs              Reply, Intent, Plan, BodyCommand
-  availability.rs      Availability, Speech
-  session.rs, reminder.rs, camera.rs, quiet.rs, idle.rs
-src/                   junior-veecle
-  actors/              thin: slots → core → slots
-  clients/             OpenAI, mem0, local listener, camera
-  osal/                hardware
-  slots/               Storable wrappers around core types
+core/                    junior-core: the rules. No veecle-os, no tokio
+  junior.rs              Junior, start_turn, finish_turn, Step
+  event.rs               Event, who may do what, what happens when Junior can't talk
+  plan.rs                Reply, Intent, Plan, BodyCommand
+  availability.rs        Availability, Speech
+  reminders.rs, camera.rs, session.rs, quiet.rs, wake.rs, time.rs
+shell/                   junior-veecle: the actors and the I/O
+  src/features/          one folder per feature: its actors, its slots, its other files
+    junior/              the junior actor; Availability, Sleeping, Thinking
+    reminders/           the reminder actor and its file; ReminderChange, Reminders, ReminderDue
+    initiative/          the initiative actor; Initiative
+    body/                the executor; BodyCommands, BodyTaken, EmotionCue
+    hearing/             the mic; AudioChunk, VoiceActivity, CaptureState
+    face/                the LED face
+    whisper/             the Whisper pipeline (junior-whisper)
+  src/clients/           shared: OpenAI, mem0, the local listener, the camera trait
+  src/osal/              shared: hardware
+  src/outbox.rs          shared: the writer's side of an event slot
+  src/bin/               junior-audio, junior-whisper
 ```
+
+The folders in `shell/src/features/` are features; everything next to them is shared. A slot lives in the feature it is about, even when another feature writes it (e.g. the junior actor writes `ReminderChange`). The core is split by feature too, with one file each, plus the files of the turn that all features share (`junior.rs`, `event.rs`, `plan.rs`, `availability.rs`).
 
 ---
 
@@ -277,13 +289,13 @@ Most features are one of these, or both:
 
 **Something new that wants Junior to act** (for example a doorbell):
 
-1. An actor that owns the source and writes its own slot, with a `seq`.
+1. A folder in `shell/src/features/` with an actor that owns the source and writes its own slot, with a `seq`.
 2. A new `Event` variant, for example `DoorbellRang`, with its rules in the core: what Junior may do in that turn, and what happens when it can't talk.
 3. One `select!` line in the junior actor that turns the slot into the event.
 
 **A new reason to be silent** (for example a meeting):
 
-1. An actor that owns the source and writes a state slot.
+1. A folder in `shell/src/features/` with an actor that owns the source and writes a state slot.
 2. The junior actor keeps the latest value in `Junior`, and `Availability::combine` takes it into account. Add a `Speech` level if none of the existing ones fits.
 
 **A new thing the model can ask for** (for example a new movement):

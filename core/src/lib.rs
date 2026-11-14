@@ -1,0 +1,23 @@
+//! Junior's rules: what Junior decides, without any I/O.
+//!
+//! The core gets facts (what happened, what the model asked for, the time) and returns
+//! decisions. It has no veecle-os, no tokio, no network, no files, and it never reads the
+//! clock. The shell (`junior-veecle`) does the I/O. See `docs/ARCHITECTURE.md`.
+pub mod availability;
+pub mod camera;
+pub mod event;
+pub mod junior;
+pub mod plan;
+pub mod quiet;
+pub mod reminders;
+pub mod session;
+pub mod time;
+pub mod wake;
+
+pub use availability::{Availability, Speech};
+pub use event::Event;
+pub use junior::{Ask, Junior, Prompt, Step};
+pub use plan::{BodyCommand, Intent, Move, Plan, Remember, Reply, Sound, Then};
+pub use reminders::{NewReminder, Reminder, ReminderChange};
+pub use session::Turn;
+pub use time::Now;

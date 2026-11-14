@@ -859,6 +859,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "junior-core"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "junior-protocol",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "junior-protocol"
 version = "0.1.0"
 dependencies = [
@@ -875,6 +885,7 @@ dependencies = [
  "cpal",
  "dotenvy",
  "hound",
+ "junior-core",
  "junior-protocol",
  "reqwest",
  "rppal",
