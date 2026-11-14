@@ -14,13 +14,16 @@
 ///   for audit. When the camera window ends, Junior says so.
 /// - While asleep, each chunk is only transcribed on the robot (LocalListener) and checked
 ///   for the wake-up phrase. Nothing goes to the cloud.
+/// - During a meeting on the calendar ([Agenda]), Junior sleeps, so the meeting never goes to
+///   the cloud; it wakes up by itself when the meeting ends. A reminder due in a meeting is
+///   only "Recordatorio.", and goes back to the reminder actor for after the meeting.
 ///
 /// Thinking is set for as long as a request is in flight. The commands go out through an
 /// [Outbox]: they wait until the executor took the previous ones, so a quick second plan
 /// (e.g. the reaction to a photo) never overwrites one the executor is still busy with.
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use chrono::Local;
+use chrono::{DateTime, Local};
 use junior_core::{
     Ask, BodyCommand, Event, Junior, Now, Plan, Prompt, Remember, Reply, ReminderChange as Change,
     Step, Then,
@@ -102,6 +105,12 @@ pub async fn junior_actor<
                 shell.send().await;
                 continue;
             }
+            agenda = shell.agenda_in.wait_for_update() => {
+                junior.set_agenda(agenda.read_cloned().map(|a| a.events));
+                continue;
+            }
+            // Before the reminders: when a meeting ends, Junior wakes up before it says them.
+            event = at_meeting_time(junior.next_meeting_event(Local::now())) => break (event, Payload::None),
             due = reminder_due_in.wait_for_update() => {
                 let Some(due) = due.read_cloned() else { continue };
                 break (Event::ReminderDue(due.reminders), Payload::None);
@@ -168,12 +177,12 @@ impl<C: AudioPrompt + AudioToText + MemoryClient + LocalListener + Camera> Shell
         loop {
             let reminders = self.reminders_in.read(|r: Option<&Reminders>| r.map(|r| r.list.clone()));
             junior.set_open_reminders(reminders.unwrap_or_default());
-            junior.set_agenda(self.agenda_in.read(|a: Option<&Agenda>| a.map(|a| a.events.clone())));
 
             let next = match junior.start_turn(event, now()) {
                 Step::Nothing => None,
-                Step::Say(body) => {
-                    self.body(body).await;
+                Step::Say(plan) => {
+                    self.body(plan.body).await;
+                    self.reminders(plan.reminders).await;
                     None
                 }
                 Step::CheckWakePhrase => self.check_wake_phrase(&payload).await,
@@ -385,6 +394,20 @@ fn plan(junior: &mut Junior, ask: &Ask, result: Result<Reply, ClientError>) -> P
 
 fn now() -> Now {
     Now { instant: Instant::now(), local: Local::now() }
+}
+
+/// Resolves with the calendar's event at its time; never, without one. Wall-clock time, so it
+/// never sleeps more than a minute at once: a clock jump (e.g. the time sync after a boot)
+/// costs at most that.
+async fn at_meeting_time(next: Option<(DateTime<Local>, Event)>) -> Event {
+    let Some((at, event)) = next else { return std::future::pending().await };
+    while let Ok(left) = (at - Local::now()).to_std() {
+        if left.is_zero() {
+            break;
+        }
+        tokio::time::sleep(left.min(Duration::from_secs(60))).await;
+    }
+    event
 }
 
 /// Resolves when the camera window ends; never, if the camera is off.

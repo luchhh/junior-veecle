@@ -12,16 +12,22 @@ fn the_strictest_reason_wins() {
     assert_eq!(Availability::default().speech(now), Speech::Free);
     assert!(Availability::default().may_take_initiative(now));
 
-    assert_eq!(Availability::combine(true, &quiet).speech(now), Speech::SystemVoice);
+    assert_eq!(Availability::combine(true, false, &quiet).speech(now), Speech::SystemVoice);
 
     quiet.start(5.0, now);
-    let quiet_only = Availability::combine(false, &quiet);
+    let quiet_only = Availability::combine(false, false, &quiet);
     assert_eq!(quiet_only.speech(now), Speech::SystemVoice);
     assert!(!quiet_only.may_take_initiative(now));
     // A quiet ends by itself, without a new value.
     assert_eq!(quiet_only.speech(now + 5 * MINUTE), Speech::Free);
 
-    assert_eq!(Availability::combine(true, &quiet).speech(now + 5 * MINUTE), Speech::SystemVoice);
+    assert_eq!(Availability::combine(true, false, &quiet).speech(now + 5 * MINUTE), Speech::SystemVoice);
+
+    // A meeting is the strictest: only the shortest fixed sentence, quiet or not.
+    let in_meeting = Availability::combine(true, true, &quiet);
+    assert_eq!(in_meeting.speech(now), Speech::Brief);
+    assert_eq!(in_meeting.speech(now + 5 * MINUTE), Speech::Brief);
+    assert!(!in_meeting.may_take_initiative(now + 5 * MINUTE));
 }
 
 #[test]
@@ -38,7 +44,7 @@ fn junior_combines_its_own_reasons() {
 #[test]
 fn when_junior_cant_talk_freely_an_initiative_is_dropped_and_a_reminder_is_a_fixed_sentence() {
     let laundry = Reminder { id: 1, what: "la ropa".into(), at: at("2026-11-12 18:51") };
-    let fixed = Step::Say(vec![BodyCommand::Notice("Recordatorio: la ropa.".into())]);
+    let fixed = Step::Say(vec![BodyCommand::Notice("Recordatorio: la ropa.".into())].into());
 
     let mut quiet = Junior::default();
     turn(&mut quiet, spoke(), reply([Intent::BeQuiet { minutes: 10.0 }]), t0());

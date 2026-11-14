@@ -18,6 +18,10 @@ pub enum Event {
     PhotoTaken,
     /// The camera window ended.
     CameraTimedOut,
+    /// A meeting started (see [crate::CalendarEvent::is_meeting]): Junior sleeps through it.
+    MeetingStarted,
+    /// The meeting ended, and its grace time too: Junior wakes up.
+    MeetingEnded,
 }
 
 /// Who may do what: the event of a turn decides which requests of the model count.
@@ -29,15 +33,17 @@ pub enum Event {
 /// | `ReminderDue`  | no               | no               | no          | no    |
 /// | `PhotoTaken`   | no               | no               | no          | no    |
 ///
-/// When Junior can't talk freely ([Speech::SystemVoice]):
+/// When Junior can't talk freely ([Speech::SystemVoice]), or the user is in a meeting
+/// ([Speech::Brief]):
 ///
-/// | Event            | What happens                                   |
-/// |------------------|------------------------------------------------|
-/// | `NobodyTalked`   | dropped                                        |
-/// | `ReminderDue`    | a fixed sentence: "Recordatorio: la ropa."     |
-/// | `CameraTimedOut` | a fixed sentence, as always: "Cámara apagada." |
+/// | Event            | `SystemVoice`                              | `Brief`                                          |
+/// |------------------|--------------------------------------------|--------------------------------------------------|
+/// | `NobodyTalked`   | dropped                                    | dropped                                          |
+/// | `ReminderDue`    | a fixed sentence: "Recordatorio: la ropa." | "Recordatorio.", and postponed to the meeting's end |
+/// | `CameraTimedOut` | a fixed sentence: "Cámara apagada."        | can't happen: the camera turns off when a meeting starts |
 ///
 /// [Speech::SystemVoice]: crate::Speech::SystemVoice
+/// [Speech::Brief]: crate::Speech::Brief
 impl Event {
     /// Someone talked: Junior may change reminders and allow the camera.
     pub fn from_user(&self) -> bool {

@@ -24,16 +24,19 @@ pub struct NewReminder {
     pub at: DateTime<Local>,
 }
 
-/// Reminders to add and cancel, from one turn.
+/// Reminders to add, cancel and postpone, from one turn.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ReminderChange {
     pub add: Vec<NewReminder>,
     pub cancel: Vec<u64>,
+    /// Due reminders said only as "Recordatorio." in a meeting, with their new time (the
+    /// meeting's end): the reminder actor puts them back in the list.
+    pub postpone: Vec<Reminder>,
 }
 
 impl ReminderChange {
     pub fn is_empty(&self) -> bool {
-        self.add.is_empty() && self.cancel.is_empty()
+        self.add.is_empty() && self.cancel.is_empty() && self.postpone.is_empty()
     }
 }
 
@@ -45,6 +48,8 @@ pub const MAX_IN_PROMPT: usize = 20;
 pub const AT_FORMAT: &str = "%Y-%m-%d %H:%M";
 
 pub const NOT_SAVED: &str = "No pude guardar ese recordatorio.";
+/// All Junior says of a due reminder while the user is in a meeting.
+pub const IN_MEETING: &str = "Recordatorio.";
 
 /// Reads the model's `at` as local time and checks it against `now`.
 pub fn parse_at(at: &str, now: DateTime<Local>) -> Result<DateTime<Local>, String> {

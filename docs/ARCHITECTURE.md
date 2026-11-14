@@ -132,10 +132,14 @@ enum Event {
     CameraTimedOut,
     PhotoTaken,
     HeardWhileAsleep(String),
+    MeetingStarted,                         // from the calendar: Junior sleeps through it
+    MeetingEnded,
 }
 ```
 
 What the core doesn't need, the audio and the photo, stays in the shell with the event.
+
+The meeting events come from time passing: `Junior` knows the agenda and says when the next one is (`next_meeting_event`); the junior actor waits for it.
 
 Some events are a result of an earlier step. `Plan.then = Look` makes the shell take a photo, which comes back as `PhotoTaken`. `CheckWakePhrase` makes the shell transcribe on the robot, which comes back as `HeardWhileAsleep`.
 
@@ -153,11 +157,11 @@ The event decides which requests of the model count:
 
 Each event says what happens when `Availability` is not `Free`:
 
-| Event | What happens |
-|---|---|
-| `NobodyTalked` | drop it |
-| `ReminderDue` | a fixed sentence in the system voice |
-| `CameraTimedOut` | a fixed sentence: "Cámara apagada." |
+| Event | `SystemVoice` | `Brief` (in a meeting) |
+|---|---|---|
+| `NobodyTalked` | drop it | drop it |
+| `ReminderDue` | a fixed sentence in the system voice | "Recordatorio.", and the reminder is postponed to the end of the meeting |
+| `CameraTimedOut` | a fixed sentence: "Cámara apagada." | can't happen: the camera turns off when a meeting starts |
 
 ---
 
@@ -166,17 +170,19 @@ Each event says what happens when `Availability` is not `Free`:
 One answer for everybody, from all the reasons to be silent. The strictest reason wins:
 
 ```rust
-enum Speech { Free, SystemVoice }
+enum Speech { Free, SystemVoice, Brief }
 ```
 
-| Asleep | Quiet | Speech | May take the initiative |
-|---|---|---|---|
-| no | no | `Free` | yes |
-| no | yes | `SystemVoice` | no |
-| yes | – | `SystemVoice` | no |
+| Asleep | In a meeting | Quiet | Speech | May take the initiative |
+|---|---|---|---|---|
+| no | no | no | `Free` | yes |
+| no | no | yes | `SystemVoice` | no |
+| yes | no | – | `SystemVoice` | no |
+| yes | yes | – | `Brief` | no |
 
 - `Free`: Junior talks with its own voice.
 - `SystemVoice`: only fixed sentences, in the system voice ("Recordatorio: llamar a mamá.").
+- `Brief`: the user is in a meeting (on the calendar, with other people, until 15 minutes after its end). Junior sleeps, so nothing it hears goes to the cloud, and says only the shortest fixed sentence ("Recordatorio."). The wake-up phrase wakes it until the meeting ends.
 
 `Junior` combines the reasons itself (`Availability::combine`), so its decisions always use the newest values: after "cállate", the next event is already quiet. It publishes `Availability` for the other actors, which only read it. No other actor decides whether Junior may talk.
 

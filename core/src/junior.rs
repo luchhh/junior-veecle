@@ -14,6 +14,7 @@
 /// by the actor that owns it (e.g. the reminders); `Junior` only sees the open list.
 use std::time::Instant;
 
+use chrono::{DateTime, Local};
 use junior_protocol::Emotion;
 
 use crate::availability::{Availability, Speech};
@@ -22,7 +23,7 @@ use crate::camera::{self, CameraPermission};
 use crate::event::Event;
 use crate::plan::{BodyCommand, Intent, Plan, Remember, Reply, Then};
 use crate::quiet::Quiet;
-use crate::reminders::{self, NewReminder, Reminder};
+use crate::reminders::{self, NewReminder, Reminder, ReminderChange};
 use crate::session::{Session, Turn};
 use crate::time::{self, Now};
 use crate::wake;
@@ -38,8 +39,9 @@ pub const MAX_UNANSWERED_INITIATIVES: u32 = 2;
 pub enum Step {
     /// Ask the model. The shell adds the long-term memories, because fetching them is I/O.
     AskModel(Prompt),
-    /// A fixed sentence (or a face); the model is not asked.
-    Say(Vec<BodyCommand>),
+    /// A fixed sentence (or a face), maybe with a change to the reminders; the model is not
+    /// asked.
+    Say(Plan),
     /// Transcribe the audio on the robot only, and come back with [Event::HeardWhileAsleep].
     CheckWakePhrase,
     /// Dropped.
@@ -69,9 +71,23 @@ pub enum Ask {
     Photo,
 }
 
+/// Whether Junior sleeps, and why.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Sleep {
+    #[default]
+    Awake,
+    /// Someone sent it to sleep: only the wake-up phrase wakes it.
+    Asleep,
+    /// The user is in a meeting: it wakes up by itself when the meeting ends (unless it was
+    /// asleep before), or with the wake-up phrase.
+    InMeeting { asleep_before: bool },
+}
+
 #[derive(Debug, Default)]
 pub struct Junior {
-    asleep: bool,
+    sleep: Sleep,
+    /// Woken up during meetings that last until then: they don't send it back to sleep.
+    woken_until: Option<DateTime<Local>>,
     /// Until when Junior's own voice is muted.
     quiet: Quiet,
     /// Initiatives in a row nobody answered.
@@ -90,12 +106,12 @@ pub struct Junior {
 
 impl Junior {
     pub fn is_asleep(&self) -> bool {
-        self.asleep
+        self.sleep != Sleep::Awake
     }
 
     /// May Junior talk now? From all the reasons to be silent.
     pub fn availability(&self) -> Availability {
-        Availability::combine(self.asleep, &self.quiet)
+        Availability::combine(self.is_asleep(), self.in_meeting(), &self.quiet)
     }
 
     /// When the camera turns off by itself, if it is on.
@@ -114,11 +130,43 @@ impl Junior {
         self.agenda = agenda;
     }
 
+    /// The next time the calendar changes something for Junior: when a meeting starts (or
+    /// now, if one is going on), or when the one it sleeps through ends. The shell waits for it
+    /// and comes back with the event.
+    pub fn next_meeting_event(&self, now: DateTime<Local>) -> Option<(DateTime<Local>, Event)> {
+        let agenda = self.agenda.as_deref()?;
+        match self.sleep {
+            // Now, if the meeting was cancelled or moved.
+            Sleep::InMeeting { .. } => {
+                Some((calendar::meeting_until(agenda, now).unwrap_or(now), Event::MeetingEnded))
+            }
+            Sleep::Awake | Sleep::Asleep => {
+                let woken_until = self.woken_until.filter(|until| now < *until);
+                if woken_until.is_none() && calendar::meeting_until(agenda, now).is_some() {
+                    return Some((now, Event::MeetingStarted));
+                }
+                // Woken up: the next meeting after the ones it was woken in (which may have
+                // grown since).
+                let after = woken_until.unwrap_or(now);
+                let next = calendar::next_meeting(agenda, after).into_iter().chain(woken_until).min()?;
+                Some((next, Event::MeetingStarted))
+            }
+        }
+    }
+
     /// Decision 1: should we ask the model?
     pub fn start_turn(&mut self, event: Event, now: Now) -> Step {
-        let free = self.availability().speech(now.instant) == Speech::Free;
+        // A meeting that ended while Junior was busy with something else.
+        if let Sleep::InMeeting { asleep_before } = self.sleep
+            && event != Event::MeetingEnded
+            && self.meeting_until(now).is_none()
+        {
+            self.sleep = if asleep_before { Sleep::Asleep } else { Sleep::Awake };
+        }
+        let speech = self.availability().speech(now.instant);
+        let free = speech == Speech::Free;
         let ask = match &event {
-            Event::UserSpoke { .. } if self.asleep => return Step::CheckWakePhrase,
+            Event::UserSpoke { .. } if self.is_asleep() => return Step::CheckWakePhrase,
             Event::UserSpoke { speech_ms: Some(ms) } if *ms < MIN_SPEECH_MS => {
                 println!("[Junior] no speech ({ms} ms), dropped");
                 return Step::Nothing;
@@ -135,8 +183,10 @@ impl Junior {
                     return Step::Nothing;
                 }
                 println!("[Junior] woke up");
-                self.asleep = false;
-                return Step::Say(vec![BodyCommand::Emotion(Emotion::Happy)]);
+                self.sleep = Sleep::Awake;
+                // Woken up in a meeting: the user wants to talk, it stays awake until it ends.
+                self.woken_until = self.meeting_until(now);
+                return Step::Say(vec![BodyCommand::Emotion(Emotion::Happy)].into());
             }
             Event::NobodyTalked { .. } if !free => {
                 println!("[Junior] initiative dropped: Junior can't talk freely");
@@ -150,10 +200,21 @@ impl Junior {
                 self.unanswered_initiatives += 1;
                 Ask::Initiative { idle_minutes: *minutes }
             }
+            // Only "Recordatorio." in a meeting; the reminders come back after it.
+            Event::ReminderDue(due) if speech == Speech::Brief => {
+                let until = self.meeting_until(now).unwrap_or(now.local);
+                println!("[Junior] in a meeting, {} reminder(s) postponed to {}", due.len(), until.format("%H:%M"));
+                let postpone = due.iter().map(|r| Reminder { at: until, ..r.clone() }).collect();
+                return Step::Say(Plan {
+                    body: vec![BodyCommand::Notice(reminders::IN_MEETING.into())],
+                    reminders: ReminderChange { postpone, ..ReminderChange::default() },
+                    ..Plan::default()
+                });
+            }
             // Junior's words would be muted (or Junior sleeps), so the model isn't asked.
             Event::ReminderDue(due) if !free => {
                 println!("[Junior] can't talk freely, saying {} reminder(s)", due.len());
-                return Step::Say(fixed_reminders(due).body);
+                return Step::Say(fixed_reminders(due));
             }
             Event::ReminderDue(due) => Ask::Reminders { note: reminders::due_note(due, now.local) },
             Event::PhotoTaken => Ask::Photo,
@@ -161,8 +222,10 @@ impl Junior {
             Event::CameraTimedOut => {
                 self.camera.stop();
                 println!("[Camera] turned off: time is up");
-                return Step::Say(vec![BodyCommand::Notice(camera::CAMERA_OFF.into())]);
+                return Step::Say(vec![BodyCommand::Notice(camera::CAMERA_OFF.into())].into());
             }
+            Event::MeetingStarted => return self.meeting_started(now),
+            Event::MeetingEnded => return self.meeting_ended(now),
         };
         self.turn = Some(event);
         Step::AskModel(Prompt {
@@ -270,7 +333,7 @@ impl Junior {
         if sleep {
             // This turn still runs (e.g. "buenas noches"); from the next event on, Junior sleeps.
             println!("[Junior] going to sleep");
-            self.asleep = true;
+            self.sleep = Sleep::Asleep;
         }
 
         if from_user {
@@ -305,6 +368,48 @@ impl Junior {
         }
         self.session.push(now.instant, turn.clone());
         Some(turn)
+    }
+
+    /// A meeting started: Junior sleeps through it, so nothing it hears goes to the cloud.
+    fn meeting_started(&mut self, now: Now) -> Step {
+        let woken = self.woken_until.is_some_and(|until| now.local < until);
+        if self.in_meeting() || woken || self.meeting_until(now).is_none() {
+            return Step::Nothing;
+        }
+        println!("[Junior] in a meeting: sleeping");
+        self.sleep = Sleep::InMeeting { asleep_before: self.sleep == Sleep::Asleep };
+        // Like going to sleep: the camera turns off.
+        if !self.camera.is_allowed(now.instant) {
+            return Step::Nothing;
+        }
+        self.camera.stop();
+        println!("[Camera] turned off: in a meeting");
+        Step::Say(vec![BodyCommand::Notice(camera::CAMERA_OFF.into())].into())
+    }
+
+    /// The meeting Junior slept through ended, unless the calendar says it goes on.
+    fn meeting_ended(&mut self, now: Now) -> Step {
+        let Sleep::InMeeting { asleep_before } = self.sleep else { return Step::Nothing };
+        if self.meeting_until(now).is_some() {
+            return Step::Nothing;
+        }
+        if asleep_before {
+            println!("[Junior] the meeting ended: still asleep");
+            self.sleep = Sleep::Asleep;
+            return Step::Nothing;
+        }
+        println!("[Junior] the meeting ended: awake");
+        self.sleep = Sleep::Awake;
+        Step::Say(vec![BodyCommand::Emotion(Emotion::Happy)].into())
+    }
+
+    fn in_meeting(&self) -> bool {
+        matches!(self.sleep, Sleep::InMeeting { .. })
+    }
+
+    /// When the meeting going on now ends, with its grace time.
+    fn meeting_until(&self, now: Now) -> Option<DateTime<Local>> {
+        calendar::meeting_until(self.agenda.as_deref()?, now.local)
     }
 
     /// What the model needs to know about right now. Each part comes from its module.

@@ -32,6 +32,14 @@ impl ReminderList {
         self.items.len() != before
     }
 
+    /// Puts back a reminder that was due, with a new time (postponed after a meeting). It
+    /// keeps its id, so the user can still cancel it by it.
+    pub fn put_back(&mut self, reminder: Reminder) {
+        self.items.retain(|r| r.id != reminder.id);
+        self.items.push(reminder);
+        self.items.sort_by_key(|r| r.at);
+    }
+
     /// Removes and returns the reminders due at `now`.
     pub fn take_due(&mut self, now: DateTime<Local>) -> Vec<Reminder> {
         let split = self.items.partition_point(|r| r.at <= now);

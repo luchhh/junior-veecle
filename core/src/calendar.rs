@@ -100,3 +100,28 @@ fn midnight(t: DateTime<Local>) -> DateTime<Local> {
     // A day that starts in a clock change (rare, never in Europe) starts at the first instant.
     Local.from_local_datetime(&naive).earliest().unwrap_or(t)
 }
+
+/// How long a meeting lasts for Junior after its end, in case it goes on.
+pub const GRACE: TimeDelta = TimeDelta::minutes(15);
+
+/// When the meeting going on at `now` ends, with [GRACE]. Meetings that follow each other
+/// (the next one starts before the grace of the previous one ends) count as one.
+pub fn meeting_until(agenda: &[CalendarEvent], now: DateTime<Local>) -> Option<DateTime<Local>> {
+    let mut meetings: Vec<&CalendarEvent> = agenda.iter().filter(|e| e.is_meeting()).collect();
+    meetings.sort_by_key(|e| e.start);
+    let mut until = None;
+    for m in meetings {
+        let end = m.end + GRACE;
+        until = match until {
+            None if m.start <= now && now < end => Some(end),
+            Some(u) if m.start <= u && end > u => Some(end),
+            other => other,
+        };
+    }
+    until
+}
+
+/// When the next meeting starts after `now`.
+pub fn next_meeting(agenda: &[CalendarEvent], now: DateTime<Local>) -> Option<DateTime<Local>> {
+    agenda.iter().filter(|e| e.is_meeting() && e.start > now).map(|e| e.start).min()
+}

@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, TimeZone as _};
-use junior_core::{BodyCommand, Event, Intent, Junior, Now, Plan, Reply, Step};
+use junior_core::{BodyCommand, CalendarEvent, Event, Intent, Junior, Now, PartStat, Plan, Reply, Step};
 
 pub const MINUTE: Duration = Duration::from_secs(60);
 
@@ -64,4 +64,19 @@ pub fn with_camera(now: Now) -> Junior {
     let mut junior = Junior::default();
     turn(&mut junior, spoke(), reply([Intent::AllowCamera { minutes: 10.0 }]), now);
     junior
+}
+
+/// A meeting with two other people, accepted.
+pub fn meeting(title: &str, start: &str, end: &str) -> CalendarEvent {
+    CalendarEvent {
+        title: title.into(),
+        start: at(start),
+        end: at(end),
+        all_day: false,
+        busy: true,
+        others: 2,
+        mine: Some(PartStat::Accepted),
+        description: String::new(),
+        location: None,
+    }
 }

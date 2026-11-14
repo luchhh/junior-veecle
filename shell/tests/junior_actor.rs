@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use junior_core::camera::NO_PERMISSION;
-use junior_core::{BodyCommand, Intent, Reminder, Reply, Speech, Turn};
+use junior_core::{BodyCommand, CalendarEvent, Intent, PartStat, Reminder, Reply, Speech, Turn};
 use junior_protocol::Emotion;
 use junior_veecle::features::junior::JuniorActor;
 use junior_veecle::clients::{
@@ -843,4 +843,65 @@ fn the_reaction_to_a_photo_goes_out_within_the_turn() {
             assert_eq!(said(&reaction), ["I see 3 bytes"]);
         },
     });
+}
+
+#[test]
+fn in_a_meeting_junior_sleeps_and_postpones_due_reminders() {
+    let calls = Arc::new(Mutex::new(Calls::default()));
+    let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false, mem0_hangs_after: None };
+    // Junior waits for the end of the meeting with a tokio timer.
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+    runtime.block_on(veecle_os_test::execute! {
+        store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda],
+
+        actors: [
+            JuniorActor<MockClient>: mock,
+        ],
+
+        validation: async |
+            mut _audio: Writer<'a, AudioChunk>,
+            mut commands_in: Reader<'a, BodyCommands>,
+            mut taken_out: Writer<'a, BodyTaken>,
+            mut _thinking: Reader<'a, Thinking>,
+            mut sleeping_in: Reader<'a, Sleeping>,
+            mut _initiative: Writer<'a, Initiative>,
+            mut _reminders: Writer<'a, Reminders>,
+            mut due_out: Writer<'a, ReminderDue>,
+            mut changes_in: Reader<'a, ReminderChange>,
+            mut availability_in: Reader<'a, Availability>,
+            mut agenda_out: Writer<'a, Agenda>,
+        | {
+            // A meeting is going on: Junior falls asleep at once, and the others are told.
+            let daily = meeting_now();
+            let until = daily.end + junior_core::calendar::GRACE;
+            agenda_out.write(Agenda { events: vec![daily] }).await;
+            assert!(sleeping_in.wait_for_update().await.read_cloned().unwrap().active);
+            let availability = availability_in.wait_for_update().await.read_cloned().unwrap();
+            assert_eq!(availability.0.speech(Instant::now()), Speech::Brief);
+
+            due_out.write(ReminderDue { reminders: vec![reminder(1, "la ropa")], seq: 1 }).await;
+            let sequence = take(&mut commands_in, &mut taken_out).await;
+            assert_eq!(sequence.commands, [BodyCommand::Notice("Recordatorio.".into())]);
+            let change = changes_in.wait_for_update().await.read_cloned().unwrap().change;
+            assert_eq!(change.postpone.iter().map(|r| (r.id, r.at)).collect::<Vec<_>>(), [(1, until)]);
+        },
+    });
+
+    assert!(calls.lock().unwrap().remind_notes.is_empty());
+}
+
+/// A meeting that started 5 minutes ago and ends in 30.
+fn meeting_now() -> CalendarEvent {
+    let now = chrono::Local::now();
+    CalendarEvent {
+        title: "Daily".into(),
+        start: now - chrono::TimeDelta::minutes(5),
+        end: now + chrono::TimeDelta::minutes(30),
+        all_day: false,
+        busy: true,
+        others: 2,
+        mine: Some(PartStat::Accepted),
+        description: String::new(),
+        location: None,
+    }
 }

@@ -35,7 +35,7 @@ fn asleep_only_the_wake_up_phrase_is_checked() {
     assert!(junior.is_asleep());
 
     let step = junior.start_turn(Event::HeardWhileAsleep("Júnior, despierta.".into()), t0());
-    assert_eq!(step, Step::Say(vec![BodyCommand::Emotion(Emotion::Happy)]));
+    assert_eq!(step, Step::Say(vec![BodyCommand::Emotion(Emotion::Happy)].into()));
     assert!(!junior.is_asleep());
 }
 

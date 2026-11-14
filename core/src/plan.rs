@@ -96,6 +96,13 @@ pub enum Then {
     Sleep,
 }
 
+/// A plan that is only the body: a fixed sentence or a face.
+impl From<Vec<BodyCommand>> for Plan {
+    fn from(body: Vec<BodyCommand>) -> Self {
+        Self { body, ..Self::default() }
+    }
+}
+
 impl Plan {
     /// Everything said in this plan, in both voices, joined into one line.
     pub fn said(&self) -> Option<String> {

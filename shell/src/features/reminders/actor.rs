@@ -3,7 +3,8 @@
 /// It is the only owner of the list (see [ReminderList]): it reads it from its file at
 /// startup, applies each [ReminderChange] from the junior actor, saves the file and
 /// publishes the open list as [Reminders] for the prompt. When reminders are due, it
-/// removes them and writes a [ReminderDue]; the junior actor says them.
+/// removes them and writes a [ReminderDue]; the junior actor says them, or, in a meeting,
+/// postpones them: they come back in a [ReminderChange] with their new time.
 ///
 /// Reminders use the wall clock, tokio timers don't, so the actor never sleeps more than
 /// [MAX_SLEEP]: a clock jump (e.g. the time sync after a boot) costs at most that.
@@ -45,6 +46,10 @@ pub async fn reminder_actor(
                     } else {
                         eprintln!("[Reminder] no reminder #{id} to cancel");
                     }
+                }
+                for reminder in change.postpone {
+                    println!("[Reminder] #{} postponed to {}", reminder.id, reminder.at.format("%Y-%m-%d %H:%M"));
+                    list.put_back(reminder);
                 }
                 for new in change.add {
                     let added = list.add(new.what, new.at);

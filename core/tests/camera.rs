@@ -100,6 +100,6 @@ fn turning_off_or_sleeping_is_announced_and_cancels_the_look() {
 fn the_end_of_the_camera_window_is_announced() {
     let mut junior = with_camera(t0());
     let step = junior.start_turn(Event::CameraTimedOut, after(t0(), 10));
-    assert_eq!(step, Step::Say(vec![BodyCommand::Notice(CAMERA_OFF.into())]));
+    assert_eq!(step, Step::Say(vec![BodyCommand::Notice(CAMERA_OFF.into())].into()));
     assert_eq!(junior.camera_until(), None);
 }

@@ -1,27 +1,12 @@
 mod common;
 
 use chrono::{DateTime, Local, NaiveDate, TimeZone as _};
-use common::{at, t0};
+use common::{meeting, t0};
 use junior_core::calendar::{MAX_IN_PROMPT, context};
 use junior_core::{CalendarEvent, Event, Junior, PartStat, Step};
 
 fn now() -> DateTime<Local> {
     t0().local
-}
-
-/// A meeting with two other people, accepted.
-fn meeting(title: &str, start: &str, end: &str) -> CalendarEvent {
-    CalendarEvent {
-        title: title.into(),
-        start: at(start),
-        end: at(end),
-        all_day: false,
-        busy: true,
-        others: 2,
-        mine: Some(PartStat::Accepted),
-        description: String::new(),
-        location: None,
-    }
 }
 
 /// An event without other people.
