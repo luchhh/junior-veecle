@@ -4,6 +4,7 @@
 ///
 /// Data flow:
 ///   AudioChunk → [audio_llm_actor] → CommandSequence → [command_executor_actor]
+///   [command_executor_actor] → BodyTaken → [audio_llm_actor]
 ///   CaptureState ←──────────────────────────────────────────────────────────────
 ///   CaptureState, Thinking, VoiceActivity, EmotionCue, Sleeping → [display_actor] → LED face
 ///   CommandSequence, Sleeping, Thinking, VoiceActivity → [initiative_actor] → Initiative → [audio_llm_actor]
@@ -29,6 +30,7 @@ async fn main() {
         store: [
             junior_veecle::types::AudioChunk,
             junior_veecle::types::CommandSequence,
+            junior_veecle::types::BodyTaken,
             junior_veecle::types::CaptureState,
             junior_veecle::types::Thinking,
             junior_veecle::types::VoiceActivity,

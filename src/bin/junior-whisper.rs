@@ -3,6 +3,7 @@
 /// Data flow:
 ///   AudioChunk → [stt_actor] → TranscribedText → [llm_actor] → CommandSequence
 ///                                                              → [command_executor_actor]
+///   [command_executor_actor] → BodyTaken → [llm_actor]
 ///   CaptureState ←──────────────────────────────────────────────────────────────
 ///   CaptureState, Thinking, VoiceActivity, EmotionCue → [display_actor] → LED face
 use junior_veecle::actors::{
@@ -24,6 +25,7 @@ async fn main() {
             junior_veecle::types::AudioChunk,
             junior_veecle::types::TranscribedText,
             junior_veecle::types::CommandSequence,
+            junior_veecle::types::BodyTaken,
             junior_veecle::types::CaptureState,
             junior_veecle::types::Thinking,
             junior_veecle::types::VoiceActivity,

@@ -8,7 +8,7 @@ use junior_veecle::llm_client::{
     AudioPrompt, AudioToText, Camera, ClientError, MemoryClient, Turn, LocalListener,
 };
 use junior_veecle::types::{
-    AudioChunk, CommandSequence, Initiative, Quiet, Reminder, ReminderChange, ReminderDue,
+    AudioChunk, BodyTaken, CommandSequence, Initiative, Quiet, Reminder, ReminderChange, ReminderDue,
     Reminders, RobotCommand, Sleeping, Thinking,
 };
 use veecle_os::runtime::{Reader, Writer};
@@ -211,6 +211,28 @@ fn chunk(seq: u64) -> AudioChunk {
     AudioChunk { samples: vec![0.0; seq as usize], sample_rate: 16_000, seq }
 }
 
+/// Takes the next command sequence like the executor does: reads it and reports its `seq`.
+async fn take(
+    commands_in: &mut Reader<'_, CommandSequence>,
+    taken_out: &mut Writer<'_, BodyTaken>,
+) -> CommandSequence {
+    let sequence = commands_in.wait_for_update().await.read_cloned().unwrap();
+    taken_out.write(BodyTaken { seq: sequence.seq }).await;
+    sequence
+}
+
+/// What Junior says in a sequence, in its own voice.
+fn said(sequence: &CommandSequence) -> Vec<&str> {
+    sequence
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            RobotCommand::Speak { body } => Some(body.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
 fn turn(n: u32) -> Turn {
     Turn { user: Some(format!("user {n}")), junior: Some(format!("junior {n}")) }
 }
@@ -221,7 +243,7 @@ fn audio_llm_remembers_the_transcript_and_the_reply() {
     let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false };
 
     veecle_os_test::block_on_future(veecle_os_test::execute! {
-        store: [AudioChunk, CommandSequence, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Quiet],
+        store: [AudioChunk, CommandSequence, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Quiet],
 
         actors: [
             AudioLlmActor<MockClient>: mock,
@@ -230,6 +252,7 @@ fn audio_llm_remembers_the_transcript_and_the_reply() {
         validation: async |
             mut audio_out: Writer<'a, AudioChunk>,
             mut commands_in: Reader<'a, CommandSequence>,
+            mut taken_out: Writer<'a, BodyTaken>,
             mut _thinking: Reader<'a, Thinking>,
             mut _sleeping: Reader<'a, Sleeping>,
             mut _initiative: Writer<'a, Initiative>,
@@ -241,8 +264,7 @@ fn audio_llm_remembers_the_transcript_and_the_reply() {
             // A third turn makes sure the first two were stored: the actor stores a turn before reading the next chunk.
             for seq in 1..=3 {
                 audio_out.write(chunk(seq)).await;
-                let sequence = commands_in.wait_for_update().await.read_cloned().unwrap();
-                assert_eq!(sequence.seq, seq);
+                let sequence = take(&mut commands_in, &mut taken_out).await;
                 assert!(
                     matches!(sequence.commands.as_slice(), [RobotCommand::Speak { body }] if *body == format!("junior {seq}")),
                     "unexpected commands: {:?}",
@@ -266,7 +288,7 @@ fn asleep_only_listens_locally_until_the_wake_up_phrase() {
     let mock = MockClient { calls: calls.clone(), sleep_on: Some(1), remind_fails: false };
 
     veecle_os_test::block_on_future(veecle_os_test::execute! {
-        store: [AudioChunk, CommandSequence, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Quiet],
+        store: [AudioChunk, CommandSequence, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Quiet],
 
         actors: [
             AudioLlmActor<MockClient>: mock,
@@ -275,6 +297,7 @@ fn asleep_only_listens_locally_until_the_wake_up_phrase() {
         validation: async |
             mut audio_out: Writer<'a, AudioChunk>,
             mut commands_in: Reader<'a, CommandSequence>,
+            mut taken_out: Writer<'a, BodyTaken>,
             mut _thinking: Reader<'a, Thinking>,
             mut sleeping_in: Reader<'a, Sleeping>,
             mut _initiative: Writer<'a, Initiative>,
@@ -285,13 +308,13 @@ fn asleep_only_listens_locally_until_the_wake_up_phrase() {
         | {
             // "Go to sleep": this turn still runs, then Junior sleeps.
             audio_out.write(chunk(1)).await;
-            let sequence = commands_in.wait_for_update().await.read_cloned().unwrap();
+            let sequence = take(&mut commands_in, &mut taken_out).await;
             assert!(matches!(sequence.commands.as_slice(), [RobotCommand::Speak { .. }, RobotCommand::Sleep]));
             assert_eq!(sleeping_in.wait_for_update().await.read_cloned(), Some(Sleeping { active: true }));
 
             // The wake-up phrase is heard locally: a happy face, then awake again.
             audio_out.write(chunk(WAKE_CHUNK)).await;
-            let sequence = commands_in.wait_for_update().await.read_cloned().unwrap();
+            let sequence = take(&mut commands_in, &mut taken_out).await;
             assert!(
                 matches!(sequence.commands.as_slice(), [RobotCommand::SetEmotion { emotion: Emotion::Happy }]),
                 "{:?}",
@@ -300,7 +323,7 @@ fn asleep_only_listens_locally_until_the_wake_up_phrase() {
             assert_eq!(sleeping_in.wait_for_update().await.read_cloned(), Some(Sleeping { active: false }));
 
             audio_out.write(chunk(2)).await;
-            let sequence = commands_in.wait_for_update().await.read_cloned().unwrap();
+            let sequence = take(&mut commands_in, &mut taken_out).await;
             assert!(matches!(sequence.commands.as_slice(), [RobotCommand::Speak { body }] if body == "junior 2"));
         },
     });
@@ -318,7 +341,7 @@ fn noise_without_speech_never_reaches_the_model() {
     let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false };
 
     veecle_os_test::block_on_future(veecle_os_test::execute! {
-        store: [AudioChunk, CommandSequence, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Quiet],
+        store: [AudioChunk, CommandSequence, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Quiet],
 
         actors: [
             AudioLlmActor<MockClient>: mock,
@@ -327,6 +350,7 @@ fn noise_without_speech_never_reaches_the_model() {
         validation: async |
             mut audio_out: Writer<'a, AudioChunk>,
             mut commands_in: Reader<'a, CommandSequence>,
+            mut taken_out: Writer<'a, BodyTaken>,
             mut _thinking: Reader<'a, Thinking>,
             mut _sleeping: Reader<'a, Sleeping>,
             mut _initiative: Writer<'a, Initiative>,
@@ -336,12 +360,12 @@ fn noise_without_speech_never_reaches_the_model() {
             mut _quiet: Writer<'a, Quiet>,
         | {
             audio_out.write(chunk(1)).await;
-            assert_eq!(commands_in.wait_for_update().await.read_cloned().unwrap().seq, 1);
+            assert_eq!(said(&take(&mut commands_in, &mut taken_out).await), ["junior 1"]);
 
             // The noise gets no reply: the next commands are for chunk 2.
             audio_out.write(chunk(NOISE_CHUNK)).await;
             audio_out.write(chunk(2)).await;
-            assert_eq!(commands_in.wait_for_update().await.read_cloned().unwrap().seq, 2);
+            assert_eq!(said(&take(&mut commands_in, &mut taken_out).await), ["junior 2"]);
         },
     });
 
@@ -357,7 +381,7 @@ fn initiatives_stop_when_nobody_answers_until_someone_talks() {
     let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false };
 
     veecle_os_test::block_on_future(veecle_os_test::execute! {
-        store: [AudioChunk, CommandSequence, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Quiet],
+        store: [AudioChunk, CommandSequence, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Quiet],
 
         actors: [
             AudioLlmActor<MockClient>: mock,
@@ -366,6 +390,7 @@ fn initiatives_stop_when_nobody_answers_until_someone_talks() {
         validation: async |
             mut audio_out: Writer<'a, AudioChunk>,
             mut commands_in: Reader<'a, CommandSequence>,
+            mut taken_out: Writer<'a, BodyTaken>,
             mut _thinking: Reader<'a, Thinking>,
             mut _sleeping: Reader<'a, Sleeping>,
             mut initiative_out: Writer<'a, Initiative>,
@@ -375,24 +400,22 @@ fn initiatives_stop_when_nobody_answers_until_someone_talks() {
             mut _quiet: Writer<'a, Quiet>,
         | {
             audio_out.write(chunk(1)).await;
-            assert_eq!(commands_in.wait_for_update().await.read_cloned().unwrap().seq, 1);
+            assert_eq!(said(&take(&mut commands_in, &mut taken_out).await), ["junior 1"]);
 
             // Two initiatives nobody answers: Junior speaks up both times.
             for seq in [101, 102] {
                 initiative_out.write(Initiative { idle_minutes: 25, seq }).await;
-                let sequence = commands_in.wait_for_update().await.read_cloned().unwrap();
-                assert_eq!(sequence.seq, seq);
-                assert!(matches!(sequence.commands.as_slice(), [RobotCommand::Speak { body }] if body == "idle 25"));
+                assert_eq!(said(&take(&mut commands_in, &mut taken_out).await), ["idle 25"]);
             }
 
             // The third is skipped: the next commands answer chunk 2.
             initiative_out.write(Initiative { idle_minutes: 50, seq: 103 }).await;
             audio_out.write(chunk(2)).await;
-            assert_eq!(commands_in.wait_for_update().await.read_cloned().unwrap().seq, 2);
+            assert_eq!(said(&take(&mut commands_in, &mut taken_out).await), ["junior 2"]);
 
             // Someone talked, so Junior may take the initiative again.
             initiative_out.write(Initiative { idle_minutes: 30, seq: 104 }).await;
-            assert_eq!(commands_in.wait_for_update().await.read_cloned().unwrap().seq, 104);
+            assert_eq!(said(&take(&mut commands_in, &mut taken_out).await), ["idle 30"]);
         },
     });
 
@@ -416,7 +439,7 @@ fn reminders_from_a_voice_turn_go_to_the_reminder_actor() {
     let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false };
 
     veecle_os_test::block_on_future(veecle_os_test::execute! {
-        store: [AudioChunk, CommandSequence, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Quiet],
+        store: [AudioChunk, CommandSequence, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Quiet],
 
         actors: [
             AudioLlmActor<MockClient>: mock,
@@ -425,6 +448,7 @@ fn reminders_from_a_voice_turn_go_to_the_reminder_actor() {
         validation: async |
             mut audio_out: Writer<'a, AudioChunk>,
             mut commands_in: Reader<'a, CommandSequence>,
+            mut taken_out: Writer<'a, BodyTaken>,
             mut _thinking: Reader<'a, Thinking>,
             mut _sleeping: Reader<'a, Sleeping>,
             mut _initiative: Writer<'a, Initiative>,
@@ -445,7 +469,7 @@ fn reminders_from_a_voice_turn_go_to_the_reminder_actor() {
             assert!((expected - change.add[0].at).num_minutes().abs() <= 1, "{:?}", change.add[0].at);
 
             // The reminder commands don't reach the executor.
-            let sequence = commands_in.wait_for_update().await.read_cloned().unwrap();
+            let sequence = take(&mut commands_in, &mut taken_out).await;
             assert!(matches!(sequence.commands.as_slice(), [RobotCommand::Speak { .. }]), "{:?}", sequence.commands);
         },
     });
@@ -465,7 +489,7 @@ fn a_due_reminder_is_said_in_junior_words() {
     let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false };
 
     veecle_os_test::block_on_future(veecle_os_test::execute! {
-        store: [AudioChunk, CommandSequence, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Quiet],
+        store: [AudioChunk, CommandSequence, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Quiet],
 
         actors: [
             AudioLlmActor<MockClient>: mock,
@@ -474,6 +498,7 @@ fn a_due_reminder_is_said_in_junior_words() {
         validation: async |
             mut _audio: Writer<'a, AudioChunk>,
             mut commands_in: Reader<'a, CommandSequence>,
+            mut taken_out: Writer<'a, BodyTaken>,
             mut _thinking: Reader<'a, Thinking>,
             mut _sleeping: Reader<'a, Sleeping>,
             mut _initiative: Writer<'a, Initiative>,
@@ -483,7 +508,7 @@ fn a_due_reminder_is_said_in_junior_words() {
             mut _quiet: Writer<'a, Quiet>,
         | {
             due_out.write(ReminderDue { reminders: vec![reminder(1, "la ropa")], seq: 1 }).await;
-            let sequence = commands_in.wait_for_update().await.read_cloned().unwrap();
+            let sequence = take(&mut commands_in, &mut taken_out).await;
             assert!(
                 matches!(sequence.commands.as_slice(), [RobotCommand::Speak { body }] if body == "¡Oye, la ropa!"),
                 "{:?}",
@@ -503,7 +528,7 @@ fn a_due_reminder_is_a_fixed_sentence_if_the_model_fails() {
     let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: true };
 
     veecle_os_test::block_on_future(veecle_os_test::execute! {
-        store: [AudioChunk, CommandSequence, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Quiet],
+        store: [AudioChunk, CommandSequence, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Quiet],
 
         actors: [
             AudioLlmActor<MockClient>: mock,
@@ -512,6 +537,7 @@ fn a_due_reminder_is_a_fixed_sentence_if_the_model_fails() {
         validation: async |
             mut _audio: Writer<'a, AudioChunk>,
             mut commands_in: Reader<'a, CommandSequence>,
+            mut taken_out: Writer<'a, BodyTaken>,
             mut _thinking: Reader<'a, Thinking>,
             mut _sleeping: Reader<'a, Sleeping>,
             mut _initiative: Writer<'a, Initiative>,
@@ -521,7 +547,7 @@ fn a_due_reminder_is_a_fixed_sentence_if_the_model_fails() {
             mut _quiet: Writer<'a, Quiet>,
         | {
             due_out.write(ReminderDue { reminders: vec![reminder(1, "la ropa")], seq: 1 }).await;
-            let sequence = commands_in.wait_for_update().await.read_cloned().unwrap();
+            let sequence = take(&mut commands_in, &mut taken_out).await;
             assert!(
                 matches!(sequence.commands.as_slice(), [RobotCommand::Notice { body }] if body == "Recordatorio: la ropa."),
                 "{:?}",
@@ -541,7 +567,7 @@ fn asleep_a_due_reminder_is_a_fixed_sentence_without_the_model() {
     let mock = MockClient { calls: calls.clone(), sleep_on: Some(1), remind_fails: false };
 
     veecle_os_test::block_on_future(veecle_os_test::execute! {
-        store: [AudioChunk, CommandSequence, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Quiet],
+        store: [AudioChunk, CommandSequence, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Quiet],
 
         actors: [
             AudioLlmActor<MockClient>: mock,
@@ -550,6 +576,7 @@ fn asleep_a_due_reminder_is_a_fixed_sentence_without_the_model() {
         validation: async |
             mut audio_out: Writer<'a, AudioChunk>,
             mut commands_in: Reader<'a, CommandSequence>,
+            mut taken_out: Writer<'a, BodyTaken>,
             mut _thinking: Reader<'a, Thinking>,
             mut sleeping_in: Reader<'a, Sleeping>,
             mut _initiative: Writer<'a, Initiative>,
@@ -559,11 +586,11 @@ fn asleep_a_due_reminder_is_a_fixed_sentence_without_the_model() {
             mut _quiet: Writer<'a, Quiet>,
         | {
             audio_out.write(chunk(1)).await;
-            commands_in.wait_for_update().await;
+            take(&mut commands_in, &mut taken_out).await;
             assert_eq!(sleeping_in.wait_for_update().await.read_cloned(), Some(Sleeping { active: true }));
 
             due_out.write(ReminderDue { reminders: vec![reminder(1, "la ropa")], seq: 1 }).await;
-            let sequence = commands_in.wait_for_update().await.read_cloned().unwrap();
+            let sequence = take(&mut commands_in, &mut taken_out).await;
             assert!(
                 matches!(sequence.commands.as_slice(), [RobotCommand::Notice { body }] if body == "Recordatorio: la ropa."),
                 "{:?}",
@@ -584,7 +611,7 @@ fn quiet_a_due_reminder_is_a_fixed_sentence_without_the_model() {
     let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false };
 
     veecle_os_test::block_on_future(veecle_os_test::execute! {
-        store: [AudioChunk, CommandSequence, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Quiet],
+        store: [AudioChunk, CommandSequence, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Quiet],
 
         actors: [
             AudioLlmActor<MockClient>: mock,
@@ -593,6 +620,7 @@ fn quiet_a_due_reminder_is_a_fixed_sentence_without_the_model() {
         validation: async |
             mut _audio: Writer<'a, AudioChunk>,
             mut commands_in: Reader<'a, CommandSequence>,
+            mut taken_out: Writer<'a, BodyTaken>,
             mut _thinking: Reader<'a, Thinking>,
             mut _sleeping: Reader<'a, Sleeping>,
             mut _initiative: Writer<'a, Initiative>,
@@ -606,7 +634,7 @@ fn quiet_a_due_reminder_is_a_fixed_sentence_without_the_model() {
             quiet_out.write(quiet).await;
 
             due_out.write(ReminderDue { reminders: vec![reminder(1, "la ropa")], seq: 1 }).await;
-            let sequence = commands_in.wait_for_update().await.read_cloned().unwrap();
+            let sequence = take(&mut commands_in, &mut taken_out).await;
             assert!(
                 matches!(sequence.commands.as_slice(), [RobotCommand::Notice { body }] if body == "Recordatorio: la ropa."),
                 "{:?}",
@@ -627,7 +655,7 @@ fn junior_only_looks_while_the_camera_is_allowed() {
     // The camera window is a tokio timer, so this test needs a runtime with timers.
     let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
     runtime.block_on(veecle_os_test::execute! {
-        store: [AudioChunk, CommandSequence, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Quiet],
+        store: [AudioChunk, CommandSequence, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Quiet],
 
         actors: [
             AudioLlmActor<MockClient>: mock,
@@ -636,6 +664,7 @@ fn junior_only_looks_while_the_camera_is_allowed() {
         validation: async |
             mut audio_out: Writer<'a, AudioChunk>,
             mut commands_in: Reader<'a, CommandSequence>,
+            mut taken_out: Writer<'a, BodyTaken>,
             mut _thinking: Reader<'a, Thinking>,
             mut _sleeping: Reader<'a, Sleeping>,
             mut _initiative: Writer<'a, Initiative>,
@@ -646,7 +675,7 @@ fn junior_only_looks_while_the_camera_is_allowed() {
         | {
             // Not allowed yet: Junior says so, with a fixed sentence.
             audio_out.write(chunk(LOOK_CHUNK)).await;
-            let sequence = commands_in.wait_for_update().await.read_cloned().unwrap();
+            let sequence = take(&mut commands_in, &mut taken_out).await;
             assert!(
                 matches!(sequence.commands.as_slice(),
                     [RobotCommand::Speak { .. }, RobotCommand::Notice { body }] if body == NO_PERMISSION),
@@ -656,7 +685,7 @@ fn junior_only_looks_while_the_camera_is_allowed() {
 
             // Allowed: Junior announces it.
             audio_out.write(chunk(ALLOW_CHUNK)).await;
-            let sequence = commands_in.wait_for_update().await.read_cloned().unwrap();
+            let sequence = take(&mut commands_in, &mut taken_out).await;
             assert!(
                 matches!(sequence.commands.as_slice(),
                     [RobotCommand::Speak { .. }, RobotCommand::Notice { body }] if body == "Cámara encendida, 10 minutos."),
@@ -667,9 +696,9 @@ fn junior_only_looks_while_the_camera_is_allowed() {
             // Now the look works: the turn's reply, then the reaction to the photo, with
             // its own `look`, `allow_camera` and reminder dropped.
             audio_out.write(chunk(LOOK_CHUNK)).await;
-            let sequence = commands_in.wait_for_update().await.read_cloned().unwrap();
+            let sequence = take(&mut commands_in, &mut taken_out).await;
             assert!(matches!(sequence.commands.as_slice(), [RobotCommand::Speak { body }] if body == "junior 5"));
-            let sequence = commands_in.wait_for_update().await.read_cloned().unwrap();
+            let sequence = take(&mut commands_in, &mut taken_out).await;
             assert!(
                 matches!(sequence.commands.as_slice(), [RobotCommand::Speak { body }] if body == "I see 3 bytes"),
                 "{:?}",
@@ -683,4 +712,53 @@ fn junior_only_looks_while_the_camera_is_allowed() {
     assert_eq!(calls.recorded, [(PHOTO.to_vec(), Some("I see 3 bytes".to_string()))]);
     // The reaction is in neither long-term memory nor the remembered turns' user side.
     assert!(calls.added.iter().all(|t| t.user.is_some()), "{:?}", calls.added);
+}
+
+#[test]
+fn a_busy_executor_loses_no_commands() {
+    let calls = Arc::new(Mutex::new(Calls::default()));
+    let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false };
+
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+    runtime.block_on(veecle_os_test::execute! {
+        store: [AudioChunk, CommandSequence, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Quiet],
+
+        actors: [
+            AudioLlmActor<MockClient>: mock,
+        ],
+
+        validation: async |
+            mut audio_out: Writer<'a, AudioChunk>,
+            mut commands_in: Reader<'a, CommandSequence>,
+            mut taken_out: Writer<'a, BodyTaken>,
+            mut thinking_in: Reader<'a, Thinking>,
+            mut _sleeping: Reader<'a, Sleeping>,
+            mut _initiative: Writer<'a, Initiative>,
+            mut _reminders: Writer<'a, Reminders>,
+            mut _due: Writer<'a, ReminderDue>,
+            mut _changes: Reader<'a, ReminderChange>,
+            mut _quiet: Writer<'a, Quiet>,
+        | {
+            audio_out.write(chunk(ALLOW_CHUNK)).await;
+            take(&mut commands_in, &mut taken_out).await;
+
+            // The executor is busy (it reads nothing) while Junior replies, looks, reacts to
+            // the photo and then answers the next chunk: three sequences, one after the other.
+            audio_out.write(chunk(LOOK_CHUNK)).await;
+            let mut requests_done = 0;
+            while requests_done < 3 {
+                if thinking_in.wait_for_update().await.read_cloned() == Some(Thinking { active: false }) {
+                    requests_done += 1;
+                    if requests_done == 2 {
+                        audio_out.write(chunk(2)).await;
+                    }
+                }
+            }
+
+            // All arrive, in order.
+            assert_eq!(said(&take(&mut commands_in, &mut taken_out).await), ["junior 5"]);
+            assert_eq!(said(&take(&mut commands_in, &mut taken_out).await), ["I see 3 bytes"]);
+            assert_eq!(said(&take(&mut commands_in, &mut taken_out).await), ["junior 2"]);
+        },
+    });
 }

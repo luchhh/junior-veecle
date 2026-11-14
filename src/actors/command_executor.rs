@@ -1,7 +1,8 @@
 /// Command executor actor.
 ///
-/// Reads a CommandSequence from the Store, cancels any in-progress movement,
-/// then executes each command in order:
+/// Reads a CommandSequence from the Store, reports its `seq` in BodyTaken (so the writer
+/// can send the next one), cancels any in-progress movement, then executes each command
+/// in order:
 ///   speak   → pauses mic capture, plays TTS, resumes capture
 ///   forward / backward → drives motors for the given duration in seconds
 ///   left / right       → spins motors for the given angle in degrees
@@ -17,7 +18,7 @@ use veecle_os::runtime::{InitializedReader, Writer};
 
 use crate::osal::gpio::{Gpio, GpioAbstraction as _};
 use crate::osal::speaker::{Speaker, Voice};
-use crate::types::{CaptureState, CommandSequence, EmotionCue, Quiet, RobotCommand};
+use crate::types::{BodyTaken, CaptureState, CommandSequence, EmotionCue, Quiet, RobotCommand};
 
 const ROTATION_DEG_PER_S: f64 = 30.0;
 
@@ -28,6 +29,7 @@ fn deg_to_duration(deg: f64) -> Duration {
 #[veecle_os::runtime::actor]
 pub async fn command_executor_actor(
     mut commands_in: InitializedReader<'_, CommandSequence>,
+    mut taken_out: Writer<'_, BodyTaken>,
     mut capture_state_out: Writer<'_, CaptureState>,
     mut emotion_out: Writer<'_, EmotionCue>,
     mut quiet_out: Writer<'_, Quiet>,
@@ -39,6 +41,7 @@ pub async fn command_executor_actor(
 
     loop {
         let sequence = commands_in.wait_for_update().await.read_cloned();
+        taken_out.write(BodyTaken { seq: sequence.seq }).await;
 
         // Cancel any in-progress movement before executing new commands —
         // mirrors Python's firmware.clear() call in Robot._handle_response().

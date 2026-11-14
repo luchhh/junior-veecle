@@ -3,9 +3,20 @@ use serde::{Deserialize, Serialize};
 use veecle_os::runtime::Storable;
 
 /// Sequence of robot commands parsed from the LLM response.
+///
+/// An event slot: a sequence written over before the executor took it would be lost. So the
+/// writer keeps an [Outbox](crate::outbox::Outbox) and writes the next sequence only after
+/// the executor reports this `seq` in [BodyTaken].
 #[derive(Debug, Clone, Default, Storable, Serialize, Deserialize)]
 pub struct CommandSequence {
     pub commands: Vec<RobotCommand>,
+    /// Given by the writer's outbox: 1, 2, 3…
+    pub seq: u64,
+}
+
+/// The `seq` of the last [CommandSequence] the executor took, written back by the executor.
+#[derive(Debug, Clone, Default, PartialEq, Storable, Serialize, Deserialize)]
+pub struct BodyTaken {
     pub seq: u64,
 }
 

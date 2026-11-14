@@ -27,6 +27,10 @@
 /// robot (LocalListener) and checked for the wake-up phrase. Nothing goes to the cloud,
 /// no commands run, and nothing is remembered until Junior wakes up. A due reminder is
 /// still said, as a fixed sentence in the system voice: only its text goes out, to the voice.
+///
+/// The commands go out through an [Outbox]: a sequence waits until the executor took the
+/// previous one, so a quick second sequence (e.g. the reaction to a photo) never overwrites one
+/// the executor is still busy with.
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -36,10 +40,11 @@ use veecle_os::runtime::{Reader, Writer};
 
 use crate::camera::{self, CameraPermission};
 use crate::llm_client::{AudioPrompt, AudioToText, Camera, MemoryClient, Turn, LocalListener};
+use crate::outbox::Outbox;
 use crate::reminder;
 use crate::types::{
-    AudioChunk, CommandSequence, Initiative, Quiet, ReminderChange, ReminderDue, Reminders,
-    RobotCommand, Sleeping, Thinking,
+    AudioChunk, BodyTaken, CommandSequence, Initiative, Quiet, ReminderChange, ReminderDue,
+    Reminders, RobotCommand, Sleeping, Thinking,
 };
 use crate::wake;
 
@@ -90,6 +95,7 @@ pub async fn audio_llm_actor<
     // reminders are said after a restart even if nobody makes a sound.
     mut audio_in: Reader<'_, AudioChunk>,
     mut commands_out: Writer<'_, CommandSequence>,
+    mut body_taken_in: Reader<'_, BodyTaken>,
     mut thinking_out: Writer<'_, Thinking>,
     mut sleeping_out: Writer<'_, Sleeping>,
     mut initiative_in: Reader<'_, Initiative>,
@@ -103,16 +109,24 @@ pub async fn audio_llm_actor<
     let mut unanswered = 0;
     let mut camera_permission = CameraPermission::default();
     let mut change_seq = 0;
+    let mut outbox = Outbox::default();
 
-    loop {
+    'turns: loop {
         if asleep {
             let chunk = tokio::select! {
                 biased;
+                taken = body_taken_in.wait_for_update() => {
+                    if let Some(taken) = taken.read_cloned() {
+                        outbox.taken(taken.seq);
+                        send(&mut outbox, &mut commands_out).await;
+                    }
+                    continue;
+                }
                 due = reminder_due_in.wait_for_update() => {
                     let Some(due) = due.read_cloned() else { continue };
                     println!("[AudioLLM] asleep, saying {} reminder(s)", due.reminders.len());
-                    let commands = fixed_reminders(&due);
-                    commands_out.write(CommandSequence { commands, seq: due.seq }).await;
+                    outbox.push(fixed_reminders(&due));
+                    send(&mut outbox, &mut commands_out).await;
                     continue;
                 }
                 chunk = audio_in.wait_for_update() => {
@@ -126,10 +140,8 @@ pub async fn audio_llm_actor<
                     println!("[AudioLLM] woke up");
                     asleep = false;
                     sleeping_out.write(Sleeping { active: false }).await;
-                    let hello = RobotCommand::SetEmotion { emotion: Emotion::Happy };
-                    commands_out
-                        .write(CommandSequence { commands: vec![hello], seq: chunk.seq })
-                        .await;
+                    outbox.push(vec![RobotCommand::SetEmotion { emotion: Emotion::Happy }]);
+                    send(&mut outbox, &mut commands_out).await;
                 }
                 Ok(_) => println!("[AudioLLM] asleep, no wake-up phrase"),
                 Err(e) => eprintln!("[AudioLLM] wake listener error: {e}"),
@@ -150,15 +162,23 @@ pub async fn audio_llm_actor<
 
         // A waiting initiative goes first: it was written while Junior was idle (the
         // initiative actor skips busy moments), so it is older than any waiting audio.
-        let chunk = tokio::select! {
+        // The executor taking a sequence is not a turn: it doesn't fetch the memories again.
+        let chunk = loop { tokio::select! {
             biased;
+            taken = body_taken_in.wait_for_update() => {
+                if let Some(taken) = taken.read_cloned() {
+                    outbox.taken(taken.seq);
+                    send(&mut outbox, &mut commands_out).await;
+                }
+                continue;
+            }
             due = reminder_due_in.wait_for_update() => {
                 let Some(due) = due.read_cloned() else { continue };
                 if quiet_in.read(|q: Option<&Quiet>| q.is_some_and(|q| q.is_quiet(Instant::now()))) {
                     println!("[AudioLLM] quiet, saying {} reminder(s)", due.reminders.len());
-                    let commands = fixed_reminders(&due);
-                    commands_out.write(CommandSequence { commands, seq: due.seq }).await;
-                    continue;
+                    outbox.push(fixed_reminders(&due));
+                    send(&mut outbox, &mut commands_out).await;
+                    continue 'turns;
                 }
                 println!("[AudioLLM] reminding {} reminder(s)", due.reminders.len());
 
@@ -184,11 +204,12 @@ pub async fn audio_llm_actor<
                     }
                 };
                 let junior = spoken_text(&commands);
-                commands_out.write(CommandSequence { commands, seq: due.seq }).await;
+                outbox.push(commands);
+                send(&mut outbox, &mut commands_out).await;
                 let turn = Turn { user: None, junior };
                 eprintln!("[AudioLLM] reminded: {turn:?}");
                 session.push(Instant::now(), turn);
-                continue;
+                continue 'turns;
             }
             initiative = initiative_in.wait_for_update() => {
                 let Some(initiative) = initiative.read_cloned() else { continue };
@@ -213,9 +234,8 @@ pub async fn audio_llm_actor<
                             camera::gate(commands, false, &mut camera_permission, Instant::now());
                         let junior = spoken_text(&commands);
                         let goes_to_sleep = commands.iter().any(|c| matches!(c, RobotCommand::Sleep));
-                        commands_out
-                            .write(CommandSequence { commands, seq: initiative.seq })
-                            .await;
+                        outbox.push(commands);
+                        send(&mut outbox, &mut commands_out).await;
                         if junior.is_some() {
                             let turn = Turn { user: None, junior };
                             eprintln!("[AudioLLM] initiative: {turn:?}");
@@ -223,7 +243,7 @@ pub async fn audio_llm_actor<
                         }
                         if look {
                             take_a_look(&client, &mut session, &memories, &current_situation(&reminders_in),
-                                initiative.seq, &mut camera_permission, &mut commands_out, &mut thinking_out).await;
+                                &mut camera_permission, &mut outbox, &mut commands_out, &mut thinking_out).await;
                         }
                         if goes_to_sleep {
                             println!("[AudioLLM] going to sleep");
@@ -233,21 +253,21 @@ pub async fn audio_llm_actor<
                     }
                     Err(e) => eprintln!("[AudioLLM] initiative error: {e}"),
                 }
-                continue;
+                continue 'turns;
             }
             // The camera window ended: say so, like when it started.
             () = camera_turns_off(camera_permission.until()) => {
                 camera_permission.stop();
                 println!("[Camera] turned off: time is up");
-                let notice = RobotCommand::Notice { body: camera::CAMERA_OFF.into() };
-                commands_out.write(CommandSequence { commands: vec![notice], seq: 0 }).await;
-                continue;
+                outbox.push(vec![RobotCommand::Notice { body: camera::CAMERA_OFF.into() }]);
+                send(&mut outbox, &mut commands_out).await;
+                continue 'turns;
             }
             chunk = audio_in.wait_for_update() => {
                 let Some(chunk) = chunk.read_cloned() else { continue };
-                chunk
+                break chunk;
             }
-        };
+        } };
         // If the check fails, the chunk still goes to the model: better a reply to noise
         // than a deaf robot.
         match LocalListener::speech_ms(&client, &chunk.samples, chunk.sample_rate).await {
@@ -314,9 +334,8 @@ pub async fn audio_llm_actor<
                 let junior = spoken_text(&commands);
                 let goes_to_sleep = commands.iter().any(|c| matches!(c, RobotCommand::Sleep));
 
-                commands_out
-                    .write(CommandSequence { commands, seq: chunk.seq })
-                    .await;
+                outbox.push(commands);
+                send(&mut outbox, &mut commands_out).await;
 
                 // Junior is already acting; finishing the transcript and storing the turn
                 // doesn't hold up the reply.
@@ -350,7 +369,7 @@ pub async fn audio_llm_actor<
 
                 if look {
                     take_a_look(&client, &mut session, &memories, &current_situation(&reminders_in),
-                        chunk.seq, &mut camera_permission, &mut commands_out, &mut thinking_out).await;
+                        &mut camera_permission, &mut outbox, &mut commands_out, &mut thinking_out).await;
                 }
 
                 // This turn still runs (e.g. "buenas noches"); from the next chunk on, Junior sleeps.
@@ -377,8 +396,8 @@ async fn take_a_look<C: AudioPrompt + Camera>(
     session: &mut SessionHistory,
     memories: &[String],
     situation: &str,
-    seq: u64,
     camera_permission: &mut CameraPermission,
+    outbox: &mut Outbox<Vec<RobotCommand>>,
     commands_out: &mut Writer<'_, CommandSequence>,
     thinking_out: &mut Writer<'_, Thinking>,
 ) {
@@ -401,7 +420,8 @@ async fn take_a_look<C: AudioPrompt + Camera>(
             let (commands, _) = reminder::split(commands, false, Local::now());
             let (commands, _) = camera::gate(commands, false, camera_permission, Instant::now());
             let junior = spoken_text(&commands);
-            commands_out.write(CommandSequence { commands, seq }).await;
+            outbox.push(commands);
+            send(outbox, commands_out).await;
             junior
         }
         Err(e) => {
@@ -416,6 +436,13 @@ async fn take_a_look<C: AudioPrompt + Camera>(
         let turn = Turn { user: None, junior };
         eprintln!("[AudioLLM] look: {turn:?}");
         session.push(Instant::now(), turn);
+    }
+}
+
+/// Writes the next waiting sequence, if the executor took the previous one.
+async fn send(outbox: &mut Outbox<Vec<RobotCommand>>, commands_out: &mut Writer<'_, CommandSequence>) {
+    if let Some((seq, commands)) = outbox.next() {
+        commands_out.write(CommandSequence { commands, seq }).await;
     }
 }
 
