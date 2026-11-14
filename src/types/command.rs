@@ -35,8 +35,13 @@ pub enum RobotCommand {
     Remind { what: String, at: String },
     #[serde(rename = "cancel_reminder")]
     CancelReminder { id: u64 },
+    /// Take a photo and react to it. Handled by the audio actor, only while the camera is allowed.
+    Look,
+    /// Allow the camera for this many minutes; 0 turns it off. Handled by the audio actor.
+    #[serde(rename = "allow_camera")]
+    AllowCamera { minutes: f64 },
     /// A fixed sentence from Junior's code, never from the model (e.g. a reminder while
-    /// asleep). Said in the system voice, even while quiet, so it can't be missed.
+    /// asleep, "the camera is on"). Said in the system voice, even while quiet, so it can't be missed.
     Notice { body: String },
 }
 
@@ -60,8 +65,8 @@ struct ReminderArgs {
 struct Action {
     #[serde(rename = "type")]
     kind: ActionKind,
-    /// Seconds for forward/backward, degrees for left/right, minutes for be_quiet, the
-    /// reminder number for cancel_reminder, unused otherwise.
+    /// Seconds for forward/backward, degrees for left/right, minutes for be_quiet and
+    /// allow_camera, the reminder number for cancel_reminder, unused otherwise.
     value: f64,
 }
 
@@ -77,6 +82,8 @@ enum ActionKind {
     BeQuiet,
     Sleep,
     CancelReminder,
+    Look,
+    AllowCamera,
 }
 
 impl RobotCommand {
@@ -123,6 +130,8 @@ impl Action {
             ActionKind::Sleep => RobotCommand::Sleep,
             // A reminder number is a small whole number; anything else matches no reminder.
             ActionKind::CancelReminder => RobotCommand::CancelReminder { id: self.value as u64 },
+            ActionKind::Look => RobotCommand::Look,
+            ActionKind::AllowCamera => RobotCommand::AllowCamera { minutes: self.value },
         }
     }
 }

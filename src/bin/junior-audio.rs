@@ -18,6 +18,7 @@ use junior_veecle::actors::{
     reminders::ReminderActor,
 };
 use junior_veecle::llm_client::{LocalListenerClient, Mem0Client, MemoryAwareClient, OpenAiClient};
+use junior_veecle::osal::camera::V4l2Camera;
 
 #[veecle_os::osal::std::main(telemetry = false)]
 async fn main() {
@@ -42,10 +43,11 @@ async fn main() {
 
         actors: [
             AudioCaptureActor,
-            AudioLlmActor<MemoryAwareClient<OpenAiClient, Mem0Client, LocalListenerClient>>: MemoryAwareClient {
+            AudioLlmActor<MemoryAwareClient<OpenAiClient, Mem0Client, LocalListenerClient, V4l2Camera>>: MemoryAwareClient {
                 audio: OpenAiClient::from_env(),
                 memory: Mem0Client::from_env(),
                 local: LocalListenerClient::from_env(),
+                camera: V4l2Camera::from_env(),
             },
             CommandExecutorActor,
             DisplayActor,

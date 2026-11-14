@@ -3,8 +3,9 @@ use std::time::Instant;
 
 use junior_veecle::actors::audio_llm::AudioLlmActor;
 use junior_protocol::Emotion;
+use junior_veecle::camera::NO_PERMISSION;
 use junior_veecle::llm_client::{
-    AudioPrompt, AudioToText, ClientError, MemoryClient, Turn, LocalListener,
+    AudioPrompt, AudioToText, Camera, ClientError, MemoryClient, Turn, LocalListener,
 };
 use junior_veecle::types::{
     AudioChunk, CommandSequence, Initiative, Quiet, Reminder, ReminderChange, ReminderDue,
@@ -28,12 +29,16 @@ struct Calls {
     /// The situation of each request, and the note of each reminder sent to the model.
     situations: Vec<String>,
     remind_notes: Vec<String>,
+    /// Photos taken, and (photo, what Junior said) for each one kept for audit.
+    captures: usize,
+    recorded: Vec<(Vec<u8>, Option<String>)>,
 }
 
 /// A chunk's length stands for its number n: the transcript is "user n" and Junior answers
 /// "junior n", also going to sleep if n is `sleep_on`. Locally, chunk `WAKE_CHUNK` is the
 /// wake-up phrase, and chunk `NOISE_CHUNK` has no speech. Chunk `REMIND_CHUNK` asks for a
-/// reminder two hours from now and cancels #2. Every added turn is remembered as a "fact".
+/// reminder two hours from now and cancels #2. Chunk `LOOK_CHUNK` also asks to look, and chunk
+/// `ALLOW_CHUNK` allows the camera for 10 minutes. Every added turn is remembered as a "fact".
 /// With `remind_fails`, the model can't say reminders.
 struct MockClient {
     calls: Arc<Mutex<Calls>>,
@@ -44,6 +49,9 @@ struct MockClient {
 const WAKE_CHUNK: u64 = 11;
 const NOISE_CHUNK: u64 = 7;
 const REMIND_CHUNK: u64 = 4;
+const LOOK_CHUNK: u64 = 5;
+const ALLOW_CHUNK: u64 = 6;
+const PHOTO: [u8; 3] = [0xff, 0xd8, 0xff];
 
 /// A valid reminder time: two hours from now, as the model writes it.
 fn remind_at() -> String {
@@ -67,6 +75,12 @@ impl AudioPrompt for MockClient {
         let mut commands = vec![RobotCommand::Speak { body: format!("junior {n}") }];
         if self.sleep_on == Some(n) {
             commands.push(RobotCommand::Sleep);
+        }
+        if n as u64 == LOOK_CHUNK {
+            commands.push(RobotCommand::Look);
+        }
+        if n as u64 == ALLOW_CHUNK {
+            commands.push(RobotCommand::AllowCamera { minutes: 10.0 });
         }
         if n as u64 == REMIND_CHUNK {
             commands.push(RobotCommand::CancelReminder { id: 2 });
@@ -105,6 +119,40 @@ impl AudioPrompt for MockClient {
             Ok(vec![RobotCommand::Speak { body: "¡Oye, la ropa!".into() }])
         };
         async move { result }
+    }
+
+    fn look(
+        &self,
+        jpeg: &[u8],
+        _history: &[Turn],
+        _memories: &[String],
+        _situation: &str,
+    ) -> impl std::future::Future<Output = Result<Vec<RobotCommand>, ClientError>> + Send {
+        // A reaction that also tries to look again, allow the camera and set a reminder:
+        // all must be ignored.
+        let commands = vec![
+            RobotCommand::Speak { body: format!("I see {} bytes", jpeg.len()) },
+            RobotCommand::Look,
+            RobotCommand::AllowCamera { minutes: 60.0 },
+            RobotCommand::Remind { what: "mirar".into(), at: remind_at() },
+        ];
+        async move { Ok(commands) }
+    }
+}
+
+impl Camera for MockClient {
+    fn capture(&self) -> impl std::future::Future<Output = Result<Vec<u8>, ClientError>> + Send {
+        self.calls.lock().unwrap().captures += 1;
+        async { Ok(PHOTO.to_vec()) }
+    }
+
+    fn record(
+        &self,
+        jpeg: &[u8],
+        said: Option<&str>,
+    ) -> impl std::future::Future<Output = Result<(), ClientError>> + Send {
+        self.calls.lock().unwrap().recorded.push((jpeg.to_vec(), said.map(str::to_owned)));
+        async { Ok(()) }
     }
 }
 
@@ -569,4 +617,70 @@ fn quiet_a_due_reminder_is_a_fixed_sentence_without_the_model() {
 
     // Junior's words would be muted, so the model isn't asked.
     assert!(calls.lock().unwrap().remind_notes.is_empty());
+}
+
+#[test]
+fn junior_only_looks_while_the_camera_is_allowed() {
+    let calls = Arc::new(Mutex::new(Calls::default()));
+    let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false };
+
+    // The camera window is a tokio timer, so this test needs a runtime with timers.
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+    runtime.block_on(veecle_os_test::execute! {
+        store: [AudioChunk, CommandSequence, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Quiet],
+
+        actors: [
+            AudioLlmActor<MockClient>: mock,
+        ],
+
+        validation: async |
+            mut audio_out: Writer<'a, AudioChunk>,
+            mut commands_in: Reader<'a, CommandSequence>,
+            mut _thinking: Reader<'a, Thinking>,
+            mut _sleeping: Reader<'a, Sleeping>,
+            mut _initiative: Writer<'a, Initiative>,
+            mut _reminders: Writer<'a, Reminders>,
+            mut _due: Writer<'a, ReminderDue>,
+            mut _changes: Reader<'a, ReminderChange>,
+            mut _quiet: Writer<'a, Quiet>,
+        | {
+            // Not allowed yet: Junior says so, with a fixed sentence.
+            audio_out.write(chunk(LOOK_CHUNK)).await;
+            let sequence = commands_in.wait_for_update().await.read_cloned().unwrap();
+            assert!(
+                matches!(sequence.commands.as_slice(),
+                    [RobotCommand::Speak { .. }, RobotCommand::Notice { body }] if body == NO_PERMISSION),
+                "{:?}",
+                sequence.commands
+            );
+
+            // Allowed: Junior announces it.
+            audio_out.write(chunk(ALLOW_CHUNK)).await;
+            let sequence = commands_in.wait_for_update().await.read_cloned().unwrap();
+            assert!(
+                matches!(sequence.commands.as_slice(),
+                    [RobotCommand::Speak { .. }, RobotCommand::Notice { body }] if body == "Cámara encendida, 10 minutos."),
+                "{:?}",
+                sequence.commands
+            );
+
+            // Now the look works: the turn's reply, then the reaction to the photo, with
+            // its own `look`, `allow_camera` and reminder dropped.
+            audio_out.write(chunk(LOOK_CHUNK)).await;
+            let sequence = commands_in.wait_for_update().await.read_cloned().unwrap();
+            assert!(matches!(sequence.commands.as_slice(), [RobotCommand::Speak { body }] if body == "junior 5"));
+            let sequence = commands_in.wait_for_update().await.read_cloned().unwrap();
+            assert!(
+                matches!(sequence.commands.as_slice(), [RobotCommand::Speak { body }] if body == "I see 3 bytes"),
+                "{:?}",
+                sequence.commands
+            );
+        },
+    });
+
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.captures, 1);
+    assert_eq!(calls.recorded, [(PHOTO.to_vec(), Some("I see 3 bytes".to_string()))]);
+    // The reaction is in neither long-term memory nor the remembered turns' user side.
+    assert!(calls.added.iter().all(|t| t.user.is_some()), "{:?}", calls.added);
 }

@@ -163,6 +163,10 @@ fi
 echo "==> Installing sox (robot voice effect)..."
 sudo apt-get install -y sox > /dev/null
 
+# --- Camera (v4l2-ctl takes Junior's photos) ---
+echo "==> Installing v4l-utils (camera)..."
+sudo apt-get install -y v4l-utils > /dev/null
+
 # --- Mic volume server ---
 echo "==> Installing mic volume server..."
 sudo apt-get install -y python3-flask > /dev/null

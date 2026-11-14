@@ -48,11 +48,11 @@ const RESPOND_TOOL: &str = r#"{
             "properties": {
               "type": {
                 "type": "string",
-                "enum": ["forward", "backward", "left", "right", "happy_dance", "happy_birthday_giorgio", "be_quiet", "sleep", "cancel_reminder"]
+                "enum": ["forward", "backward", "left", "right", "happy_dance", "happy_birthday_giorgio", "be_quiet", "sleep", "cancel_reminder", "look", "allow_camera"]
               },
               "value": {
                 "type": "number",
-                "description": "Seconds for forward/backward, degrees for left/right, minutes for be_quiet (0 to 60), the reminder number for cancel_reminder, 0 for the others."
+                "description": "Seconds for forward/backward, degrees for left/right, minutes for be_quiet and allow_camera (0 to 60), the reminder number for cancel_reminder, 0 for the others."
               }
             },
             "required": ["type", "value"],
@@ -135,6 +135,28 @@ pub trait AudioPrompt: Send + Sync {
         memories: &[String],
         situation: &str,
     ) -> impl std::future::Future<Output = Result<Vec<RobotCommand>, ClientError>> + Send;
+
+    /// Junior took a photo (`jpeg`): let it react to what it sees.
+    fn look(
+        &self,
+        jpeg: &[u8],
+        history: &[Turn],
+        memories: &[String],
+        situation: &str,
+    ) -> impl std::future::Future<Output = Result<Vec<RobotCommand>, ClientError>> + Send;
+}
+
+/// Junior's camera, and the record of every photo it takes.
+pub trait Camera: Send + Sync {
+    /// Takes one photo, as JPEG.
+    fn capture(&self) -> impl std::future::Future<Output = Result<Vec<u8>, ClientError>> + Send;
+
+    /// Keeps the photo and what Junior said about it, for audit.
+    fn record(
+        &self,
+        jpeg: &[u8],
+        said: Option<&str>,
+    ) -> impl std::future::Future<Output = Result<(), ClientError>> + Send;
 }
 
 /// Store and retrieve long-term memories from an external memory sidecar.
@@ -169,15 +191,18 @@ pub trait LocalListener: Send + Sync {
     ) -> impl std::future::Future<Output = Result<u64, ClientError>> + Send;
 }
 
-/// Bundles the cloud client, the [MemoryClient] and the local [LocalListener],
+/// Bundles the cloud client, the [MemoryClient], the local [LocalListener] and the [Camera],
 /// implementing all their traits by delegating to the respective inner clients.
-pub struct MemoryAwareClient<A, M, W> {
+pub struct MemoryAwareClient<A, M, W, K> {
     pub audio: A,
     pub memory: M,
     pub local: W,
+    pub camera: K,
 }
 
-impl<A: AudioPrompt, M: MemoryClient, W: Send + Sync> AudioPrompt for MemoryAwareClient<A, M, W> {
+impl<A: AudioPrompt, M: Send + Sync, W: Send + Sync, K: Send + Sync> AudioPrompt
+    for MemoryAwareClient<A, M, W, K>
+{
     fn ask(
         &self,
         samples: &[f32],
@@ -208,9 +233,37 @@ impl<A: AudioPrompt, M: MemoryClient, W: Send + Sync> AudioPrompt for MemoryAwar
     ) -> impl std::future::Future<Output = Result<Vec<RobotCommand>, ClientError>> + Send {
         self.audio.remind(note, history, memories, situation)
     }
+
+    fn look(
+        &self,
+        jpeg: &[u8],
+        history: &[Turn],
+        memories: &[String],
+        situation: &str,
+    ) -> impl std::future::Future<Output = Result<Vec<RobotCommand>, ClientError>> + Send {
+        self.audio.look(jpeg, history, memories, situation)
+    }
 }
 
-impl<A: Send + Sync, M: MemoryClient, W: Send + Sync> MemoryClient for MemoryAwareClient<A, M, W> {
+impl<A: Send + Sync, M: Send + Sync, W: Send + Sync, K: Camera> Camera
+    for MemoryAwareClient<A, M, W, K>
+{
+    fn capture(&self) -> impl std::future::Future<Output = Result<Vec<u8>, ClientError>> + Send {
+        self.camera.capture()
+    }
+
+    fn record(
+        &self,
+        jpeg: &[u8],
+        said: Option<&str>,
+    ) -> impl std::future::Future<Output = Result<(), ClientError>> + Send {
+        self.camera.record(jpeg, said)
+    }
+}
+
+impl<A: Send + Sync, M: MemoryClient, W: Send + Sync, K: Send + Sync> MemoryClient
+    for MemoryAwareClient<A, M, W, K>
+{
     fn recent(
         &self,
         limit: usize,
@@ -226,7 +279,9 @@ impl<A: Send + Sync, M: MemoryClient, W: Send + Sync> MemoryClient for MemoryAwa
     }
 }
 
-impl<A: AudioToText, M: Send + Sync, W: Send + Sync> AudioToText for MemoryAwareClient<A, M, W> {
+impl<A: AudioToText, M: Send + Sync, W: Send + Sync, K: Send + Sync> AudioToText
+    for MemoryAwareClient<A, M, W, K>
+{
     fn transcribe(
         &self,
         samples: &[f32],
@@ -236,7 +291,9 @@ impl<A: AudioToText, M: Send + Sync, W: Send + Sync> AudioToText for MemoryAware
     }
 }
 
-impl<A: Send + Sync, M: Send + Sync, W: LocalListener> LocalListener for MemoryAwareClient<A, M, W> {
+impl<A: Send + Sync, M: Send + Sync, W: LocalListener, K: Send + Sync> LocalListener
+    for MemoryAwareClient<A, M, W, K>
+{
     fn transcribe_locally(
         &self,
         samples: &[f32],
@@ -494,6 +551,41 @@ impl AudioPrompt for OpenAiClient {
         }));
 
         // gpt-audio refuses requests without audio in or out; gpt-4o is its text sibling.
+        self.chat_completion(serde_json::json!({
+            "model": "gpt-4o",
+            "messages": messages,
+            "temperature": 0.7,
+        }))
+        .await
+    }
+
+    async fn look(
+        &self,
+        jpeg: &[u8],
+        history: &[Turn],
+        memories: &[String],
+        situation: &str,
+    ) -> Result<Vec<RobotCommand>, ClientError> {
+        use base64::Engine as _;
+
+        let image_b64 = base64::engine::general_purpose::STANDARD.encode(jpeg);
+        let mut messages = self.conversation(history, memories, situation);
+        messages.push(serde_json::json!({
+            "role": "system",
+            "content": "You just looked through your camera; the next image is what you see now. \
+                        React to it like in a conversation: say what you notice, briefly. Don't \
+                        describe it like a list.",
+        }));
+        // Images can only go in a user message.
+        messages.push(serde_json::json!({
+            "role": "user",
+            "content": [{
+                "type": "image_url",
+                "image_url": { "url": format!("data:image/jpeg;base64,{image_b64}") },
+            }],
+        }));
+
+        // gpt-audio doesn't take images.
         self.chat_completion(serde_json::json!({
             "model": "gpt-4o",
             "messages": messages,

@@ -19,6 +19,10 @@
 /// in its own words. While quiet, or if the model fails, a fixed sentence is said in the
 /// system voice ([RobotCommand::Notice]) instead.
 ///
+/// `look` takes a photo and lets the model react to it, but only while the camera is
+/// allowed (see [crate::camera]). The reaction goes into the session, not into mem0, and
+/// the photo is kept on the robot for audit.
+///
 /// After a `sleep` action, Junior is asleep: each chunk is only transcribed on the
 /// robot (LocalListener) and checked for the wake-up phrase. Nothing goes to the cloud,
 /// no commands run, and nothing is remembered until Junior wakes up. A due reminder is
@@ -30,7 +34,8 @@ use chrono::Local;
 use junior_protocol::Emotion;
 use veecle_os::runtime::{Reader, Writer};
 
-use crate::llm_client::{AudioPrompt, AudioToText, MemoryClient, Turn, LocalListener};
+use crate::camera::{self, CameraPermission};
+use crate::llm_client::{AudioPrompt, AudioToText, Camera, MemoryClient, Turn, LocalListener};
 use crate::reminder;
 use crate::types::{
     AudioChunk, CommandSequence, Initiative, Quiet, ReminderChange, ReminderDue, Reminders,
@@ -78,7 +83,7 @@ impl SessionHistory {
 
 #[veecle_os::runtime::actor]
 pub async fn audio_llm_actor<
-    C: AudioPrompt + AudioToText + MemoryClient + LocalListener + 'static,
+    C: AudioPrompt + AudioToText + MemoryClient + LocalListener + Camera + 'static,
 >(
     #[init_context] client: C,
     // Not an InitializedReader: the actor must start before the first chunk, so that
@@ -96,6 +101,7 @@ pub async fn audio_llm_actor<
     let mut session = SessionHistory::default();
     let mut asleep = false;
     let mut unanswered = 0;
+    let mut camera_permission = CameraPermission::default();
     let mut change_seq = 0;
 
     loop {
@@ -168,7 +174,8 @@ pub async fn audio_llm_actor<
                     // The reminder is already off the list, so if the model says nothing
                     // (e.g. only an emotion), the fixed sentence makes sure it is heard.
                     Ok(commands) if spoken_text(&commands).is_some() => {
-                        reminder::split(commands, false, Local::now()).0
+                        let (commands, _) = reminder::split(commands, false, Local::now());
+                        camera::gate(commands, false, &mut camera_permission, Instant::now()).0
                     }
                     Ok(_) => fixed_reminders(&due),
                     Err(e) => {
@@ -202,6 +209,8 @@ pub async fn audio_llm_actor<
                 match result {
                     Ok(commands) => {
                         let (commands, _) = reminder::split(commands, false, Local::now());
+                        let (commands, look) =
+                            camera::gate(commands, false, &mut camera_permission, Instant::now());
                         let junior = spoken_text(&commands);
                         let goes_to_sleep = commands.iter().any(|c| matches!(c, RobotCommand::Sleep));
                         commands_out
@@ -212,6 +221,10 @@ pub async fn audio_llm_actor<
                             eprintln!("[AudioLLM] initiative: {turn:?}");
                             session.push(Instant::now(), turn);
                         }
+                        if look {
+                            take_a_look(&client, &mut session, &memories, &current_situation(&reminders_in),
+                                initiative.seq, &mut camera_permission, &mut commands_out, &mut thinking_out).await;
+                        }
                         if goes_to_sleep {
                             println!("[AudioLLM] going to sleep");
                             asleep = true;
@@ -220,6 +233,14 @@ pub async fn audio_llm_actor<
                     }
                     Err(e) => eprintln!("[AudioLLM] initiative error: {e}"),
                 }
+                continue;
+            }
+            // The camera window ended: say so, like when it started.
+            () = camera_turns_off(camera_permission.until()) => {
+                camera_permission.stop();
+                println!("[Camera] turned off: time is up");
+                let notice = RobotCommand::Notice { body: camera::CAMERA_OFF.into() };
+                commands_out.write(CommandSequence { commands: vec![notice], seq: 0 }).await;
                 continue;
             }
             chunk = audio_in.wait_for_update() => {
@@ -279,6 +300,8 @@ pub async fn audio_llm_actor<
                     "AudioLLM: commands received",
                     count = format!("{}", commands.len())
                 );
+                let (commands, look) =
+                    camera::gate(commands, true, &mut camera_permission, Instant::now());
 
                 let (commands, mut change) = reminder::split(commands, true, Local::now());
                 let changes_reminders = !change.is_empty();
@@ -325,6 +348,11 @@ pub async fn audio_llm_actor<
                     session.push(Instant::now(), turn);
                 }
 
+                if look {
+                    take_a_look(&client, &mut session, &memories, &current_situation(&reminders_in),
+                        chunk.seq, &mut camera_permission, &mut commands_out, &mut thinking_out).await;
+                }
+
                 // This turn still runs (e.g. "buenas noches"); from the next chunk on, Junior sleeps.
                 if goes_to_sleep {
                     println!("[AudioLLM] going to sleep");
@@ -337,6 +365,65 @@ pub async fn audio_llm_actor<
                 veecle_os::telemetry::error!("AudioLLM: request error", error = format!("{e}"))
             }
         }
+    }
+}
+
+/// Takes a photo, lets the model react to it, and keeps the photo with the reaction for
+/// audit. The reaction can't look again, allow the camera or change reminders: it isn't
+/// someone talking.
+#[allow(clippy::too_many_arguments)]
+async fn take_a_look<C: AudioPrompt + Camera>(
+    client: &C,
+    session: &mut SessionHistory,
+    memories: &[String],
+    situation: &str,
+    seq: u64,
+    camera_permission: &mut CameraPermission,
+    commands_out: &mut Writer<'_, CommandSequence>,
+    thinking_out: &mut Writer<'_, Thinking>,
+) {
+    let jpeg = match Camera::capture(client).await {
+        Ok(jpeg) => jpeg,
+        Err(e) => {
+            eprintln!("[Camera] capture error: {e}");
+            return;
+        }
+    };
+    println!("[Camera] took a photo ({} bytes)", jpeg.len());
+
+    let history = session.recent(Instant::now());
+    thinking_out.write(Thinking { active: true }).await;
+    let result = AudioPrompt::look(client, &jpeg, &history, memories, situation).await;
+    thinking_out.write(Thinking { active: false }).await;
+
+    let junior = match result {
+        Ok(commands) => {
+            let (commands, _) = reminder::split(commands, false, Local::now());
+            let (commands, _) = camera::gate(commands, false, camera_permission, Instant::now());
+            let junior = spoken_text(&commands);
+            commands_out.write(CommandSequence { commands, seq }).await;
+            junior
+        }
+        Err(e) => {
+            eprintln!("[AudioLLM] look error: {e}");
+            None
+        }
+    };
+    if let Err(e) = Camera::record(client, &jpeg, junior.as_deref()).await {
+        eprintln!("[Camera] could not keep the photo: {e}");
+    }
+    if junior.is_some() {
+        let turn = Turn { user: None, junior };
+        eprintln!("[AudioLLM] look: {turn:?}");
+        session.push(Instant::now(), turn);
+    }
+}
+
+/// Resolves when the camera window ends; never, if the camera is off.
+async fn camera_turns_off(until: Option<Instant>) {
+    match until {
+        Some(until) => tokio::time::sleep_until(until.into()).await,
+        None => std::future::pending().await,
     }
 }
 

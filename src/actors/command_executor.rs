@@ -117,7 +117,9 @@ pub async fn command_executor_actor(
                 // Handled by the audio actor; nothing to do on the robot.
                 RobotCommand::Sleep
                 | RobotCommand::Remind { .. }
-                | RobotCommand::CancelReminder { .. } => {}
+                | RobotCommand::CancelReminder { .. }
+                | RobotCommand::Look
+                | RobotCommand::AllowCamera { .. } => {}
             }
         }
     }

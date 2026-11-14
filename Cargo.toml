@@ -38,6 +38,8 @@ junior-protocol = { path = "protocol", features = ["serde"] }
 
 [dev-dependencies]
 veecle-os-test = "0.1.0"
+# A runtime with timers, for tests of actors that wait (e.g. the camera window).
+tokio = { version = "1", features = ["rt"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rppal = "0.21"
