@@ -1,6 +1,21 @@
-# Agent notes
+# Agent Instructions
 
-## Chiplab
+## Git workflow
 
-Chiplab project for this repo: `project_01m677m58tfdpbfyqvr3e1k0qj` (name: `junior-veecle`).
-Use it for simulating `firmware/` on the `stm32f4_discovery` board.
+Direct pushes to `main` are blocked. Always use a branch and open a PR.
+
+```bash
+git checkout -b your-branch
+git push -u origin your-branch
+gh pr create
+```
+
+Merging to `main` triggers the production deploy automatically via GitHub Actions.
+
+## Architecture
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the code is split: the rules in `junior-core`, the actors and I/O in this crate.
+
+## Private prompt
+
+Junior's character and personal text about the people it lives with go in `~/.junior/about.md` on the Pi (or the path in `JUNIOR_ABOUT`), never in `prompts/system.md`: this repo is public. See [prompts/README.md](prompts/README.md).

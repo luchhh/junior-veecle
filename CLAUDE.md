@@ -1,1 +1,1 @@
-See [AGENT.md](AGENT.md).
+See [AGENTS.md](AGENTS.md).
