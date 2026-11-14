@@ -648,9 +648,9 @@ fn quiet_a_due_reminder_is_a_fixed_sentence_without_the_model() {
             mut _changes: Reader<'a, ReminderChange>,
             mut availability_in: Reader<'a, Availability>,
         | {
-            // "Cállate": Junior's own words are muted, and the others are told.
+            // "Cállate": Junior answers, then its own words are muted, and the others are told.
             audio_out.write(chunk(QUIET_CHUNK)).await;
-            assert_eq!(take(&mut commands_in, &mut taken_out).await.commands, []);
+            assert_eq!(take(&mut commands_in, &mut taken_out).await.commands, [BodyCommand::Say("junior 8".into())]);
             let availability = availability_in.wait_for_update().await.read_cloned().unwrap();
             assert_eq!(availability.0.speech(Instant::now()), Speech::SystemVoice);
 
@@ -667,8 +667,8 @@ fn quiet_a_due_reminder_is_a_fixed_sentence_without_the_model() {
     // Junior's words would be muted, so the model isn't asked.
     let calls = calls.lock().unwrap();
     assert!(calls.remind_notes.is_empty());
-    // The muted reply isn't in the session either: Junior didn't say it.
-    assert!(calls.added.iter().all(|t| t.junior.is_none()), "{:?}", calls.added);
+    // The answer to "cállate" was said, so it is remembered like any turn.
+    assert!(calls.added.iter().any(|t| t.junior.as_deref() == Some("junior 8")), "{:?}", calls.added);
 }
 
 #[test]

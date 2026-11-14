@@ -46,8 +46,9 @@ fn zero_or_invalid_minutes_end_the_quiet() {
 #[test]
 fn be_quiet_mutes_junior_but_not_the_system_voice() {
     let mut junior = Junior::default();
+    // The answer to "cállate" is still said: the quiet starts after it.
     let plan = turn(&mut junior, spoke(), reply([Intent::BeQuiet { minutes: 10.0 }, say("vale")]), t0());
-    assert_eq!(plan.body, []);
+    assert_eq!(plan.body, [BodyCommand::Say("vale".into())]);
     assert_eq!(junior.availability().speech(t0().instant), Speech::SystemVoice);
 
     // Another turn while quiet: only the system voice is heard.

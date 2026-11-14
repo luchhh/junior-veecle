@@ -176,15 +176,17 @@ impl Junior {
             return self.remember_junior(fixed_reminders(due), now);
         }
 
-        // The quiet changes before the speech of the same turn is checked, so "ya puedes
-        // hablar" isn't muted by the quiet it ends.
+        let mut changes_quiet = false;
         for intent in &reply.intents {
             if let Intent::BeQuiet { minutes } = intent {
+                changes_quiet = true;
                 let duration = self.quiet.start(*minutes, now.instant);
                 println!("[Junior] quiet for {}s", duration.as_secs());
             }
         }
-        let speech = self.availability().speech(now.instant);
+        // A turn that changes the quiet is always said: "ya puedes hablar" isn't muted by the
+        // quiet it ends, and "cállate" gets its answer before the quiet starts.
+        let speech = if changes_quiet { Speech::Free } else { self.availability().speech(now.instant) };
 
         let from_user = event.from_user();
         let mut plan = Plan::default();
