@@ -106,6 +106,23 @@ fn a_conversation_is_tidied_up_when_it_ends_or_before_it_leaves_the_session() {
 }
 
 #[test]
+fn what_junior_says_on_its_own_does_not_move_the_tidy_up() {
+    let junior_only = |minutes_ago, n| Note { user: None, ..note(t0(), minutes_ago, n) };
+
+    // An initiative 20 minutes after the conversation doesn't keep it going.
+    let with_initiative = [note(t0(), 30, 1), note(t0(), 25, 2), junior_only(5, 3)];
+    assert_eq!(
+        memory::tidy_at(&with_initiative),
+        Some(t0().local - chrono::TimeDelta::minutes(25) + memory::CONVERSATION_ENDED)
+    );
+
+    // Alone, it waits for the next conversation.
+    assert_eq!(memory::tidy_at(&[junior_only(30, 1), junior_only(5, 2)]), None);
+    let next = [junior_only(30, 1), note(t0(), 5, 2)];
+    assert_eq!(memory::tidy_at(&next), Some(t0().local - chrono::TimeDelta::minutes(5) + memory::CONVERSATION_ENDED));
+}
+
+#[test]
 fn after_a_few_failures_in_a_row_the_tidy_up_waits_for_a_new_note() {
     let mut schedule = memory::TidySchedule::default();
     let now = t0().local;

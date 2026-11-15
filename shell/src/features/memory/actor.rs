@@ -71,8 +71,10 @@ pub async fn memory_actor<T: Tidier + 'static, D: MemoryClient + 'static>(
                         eprintln!("[Memory] can't write a note in {}: {e}", notes.dir().display());
                     }
                 }
+                if batch.iter().any(|n| n.user.is_some()) {
+                    schedule.new_note();
+                }
                 untidied.extend(batch);
-                schedule.new_note();
                 taken_out.write(RememberedTaken { seq }).await;
                 // Junior may run for weeks: a new day's note is a good time to forget old days.
                 notes.delete_before((Local::now() - NOTES_KEPT).date_naive());

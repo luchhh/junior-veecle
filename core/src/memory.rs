@@ -17,7 +17,7 @@ use crate::session::Turn;
 
 /// Rough notes older than this are deleted.
 pub const NOTES_KEPT: TimeDelta = TimeDelta::days(30);
-/// Without talking for this long, the conversation ended: it is tidied up.
+/// Without the user talking for this long, the conversation ended: it is tidied up.
 pub const CONVERSATION_ENDED: TimeDelta = TimeDelta::minutes(25);
 /// The oldest note not tidied up is tidied up at this age, before it leaves the session: in a
 /// long conversation, what was said at its start is never forgotten for a while.
@@ -88,10 +88,14 @@ impl Lists {
 }
 
 /// When to tidy up the notes not tidied yet (oldest first): when the conversation ended, or
-/// before the oldest leaves the session, whichever comes first. None, without notes.
+/// before its start leaves the session, whichever comes first. Only what the user said counts:
+/// what Junior says on its own (an initiative, a reminder) doesn't keep a conversation going,
+/// and alone it isn't worth a tidy-up; it goes with the next one. None, if the user said
+/// nothing.
 pub fn tidy_at(untidied: &[Note]) -> Option<DateTime<Local>> {
-    let oldest = untidied.first()?.at;
-    let last = untidied.last()?.at;
+    let mut spoken = untidied.iter().filter(|n| n.user.is_some()).map(|n| n.at);
+    let oldest = spoken.next()?;
+    let last = spoken.last().unwrap_or(oldest);
     Some((last + CONVERSATION_ENDED).min(oldest + BEFORE_IT_LEAVES_THE_SESSION))
 }
 
@@ -132,7 +136,7 @@ impl TidySchedule {
         self.failures == MAX_FAILURES
     }
 
-    /// A new note: after giving up, one more try.
+    /// A new note where the user spoke: after giving up, one more try.
     pub fn new_note(&mut self) {
         self.failures = self.failures.min(MAX_FAILURES - 1);
     }
