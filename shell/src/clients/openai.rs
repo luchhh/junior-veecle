@@ -119,10 +119,22 @@ impl OpenAiClient {
                 memories.join("\n")
             ));
         }
+        let memories_len = system_content.len() - self.system_prompt.len();
         system_content.push_str(&format!("\n\n## Now\n{context}"));
 
         let mut messages = vec![serde_json::json!({ "role": "system", "content": system_content })];
-        messages.extend(history.iter().flat_map(turn_messages));
+        let session: Vec<serde_json::Value> = history.iter().flat_map(turn_messages).collect();
+        // The size of each part, to see where the tokens go (a token is about 4 characters).
+        println!(
+            "[OpenAI] prompt chars: system {}, memories {} ({}), session {} ({} turns), now {}",
+            self.system_prompt.len(),
+            memories_len,
+            memories.len(),
+            session.iter().map(|m| m["content"].as_str().map_or(0, str::len)).sum::<usize>(),
+            history.len(),
+            context.len(),
+        );
+        messages.extend(session);
         messages
     }
 
@@ -147,6 +159,15 @@ impl OpenAiClient {
             .await?;
 
         eprintln!("[DEBUG] full response: {}", serde_json::to_string_pretty(&json).unwrap());
+        let usage = &json["usage"];
+        println!(
+            "[OpenAI] {}: {} tokens in ({} cached, {} audio), {} out",
+            json["model"].as_str().unwrap_or("?"),
+            usage["prompt_tokens"],
+            usage["prompt_tokens_details"]["cached_tokens"],
+            usage["prompt_tokens_details"]["audio_tokens"],
+            usage["completion_tokens"],
+        );
 
         let args = json["choices"][0]["message"]["tool_calls"]
             .as_array()
