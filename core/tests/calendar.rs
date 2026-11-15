@@ -36,26 +36,33 @@ fn a_meeting_is_busy_timed_with_others_and_not_declined() {
 }
 
 #[test]
-fn the_context_shows_today_and_tomorrow_soonest_first() {
-    assert_eq!(context(&[], now()), "Calendar, today and tomorrow: nothing.");
+fn the_context_shows_the_coming_week_soonest_first() {
+    assert_eq!(context(&[], now()), "Calendar, today and the next 7 days: nothing.");
 
     let agenda = [
         alone("Dentista", "2026-11-13 16:00", "2026-11-13 17:00"),
         meeting("Daily", "2026-11-13 10:30", "2026-11-13 10:45"),
         // Earlier today: still today.
         meeting("1:1", "2026-11-12 18:51", "2026-11-12 19:30"),
-        // The day after tomorrow: left out.
-        meeting("Sprint planning", "2026-11-14 10:30", "2026-11-14 11:30"),
+        // The last day: Thursday next week.
+        meeting("Sprint planning", "2026-11-19 10:30", "2026-11-19 11:30"),
+        // The day after: left out.
+        meeting("Retro", "2026-11-20 10:30", "2026-11-20 11:30"),
         CalendarEvent { mine: Some(PartStat::Declined), ..meeting("All hands", "2026-11-13 12:00", "2026-11-13 13:00") },
-        CalendarEvent { location: Some("Calle Mayor 5".into()), ..alone("Cena", "2026-11-13 21:00", "2026-11-14 00:30") },
+        CalendarEvent {
+            location: Some("Calle Mayor 5".into()),
+            calendar: "ana.personal@example.com".into(),
+            ..alone("Cena", "2026-11-13 21:00", "2026-11-14 00:30")
+        },
     ];
     assert_eq!(
         context(&agenda, now()),
-        "Calendar, today and tomorrow (a meeting is with other people):\n\
-         - Thursday 2026-11-12 18:51-19:30: 1:1 (meeting)\n\
-         - Friday 2026-11-13 10:30-10:45: Daily (meeting)\n\
-         - Friday 2026-11-13 16:00-17:00: Dentista\n\
-         - Friday 2026-11-13 21:00-Saturday 2026-11-14 00:30: Cena (at Calle Mayor 5)"
+        "Calendar, today and the next 7 days (a meeting is with other people; [the calendar it is in]):\n\
+         - Thursday 2026-11-12 18:51-19:30: 1:1 (meeting) [ana@example.com]\n\
+         - Friday 2026-11-13 10:30-10:45: Daily (meeting) [ana@example.com]\n\
+         - Friday 2026-11-13 16:00-17:00: Dentista [ana@example.com]\n\
+         - Friday 2026-11-13 21:00-Saturday 2026-11-14 00:30: Cena (at Calle Mayor 5) [ana.personal@example.com]\n\
+         - Thursday 2026-11-19 10:30-11:30: Sprint planning (meeting) [ana@example.com]"
     );
 }
 
@@ -70,9 +77,9 @@ fn the_context_shows_all_day_events_that_cover_today() {
     ];
     assert_eq!(
         context(&agenda, now()),
-        "Calendar, today and tomorrow (a meeting is with other people):\n\
-         - Monday 2026-11-09 to Sunday 2026-11-15, all day: Out of office\n\
-         - Friday 2026-11-13, all day: Cumple de mamá"
+        "Calendar, today and the next 7 days (a meeting is with other people; [the calendar it is in]):\n\
+         - Monday 2026-11-09 to Sunday 2026-11-15, all day: Out of office [ana@example.com]\n\
+         - Friday 2026-11-13, all day: Cumple de mamá [ana@example.com]"
     );
 }
 
@@ -91,5 +98,5 @@ fn the_prompt_shows_the_calendar_only_with_calendars() {
 
     junior.set_agenda(Some(vec![meeting("Daily", "2026-11-13 10:30", "2026-11-13 10:45")]), t0().local);
     let Step::AskModel(prompt) = junior.start_turn(Event::PhotoTaken, t0()) else { panic!() };
-    assert!(prompt.context.ends_with("- Friday 2026-11-13 10:30-10:45: Daily (meeting)"), "{}", prompt.context);
+    assert!(prompt.context.ends_with("- Friday 2026-11-13 10:30-10:45: Daily (meeting) [ana@example.com]"), "{}", prompt.context);
 }

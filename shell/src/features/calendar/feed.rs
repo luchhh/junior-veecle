@@ -150,6 +150,7 @@ fn event(v: &VEvent, start: DateTime<Local>, end: DateTime<Local>, all_day: bool
         mine,
         description: v.text("DESCRIPTION").unwrap_or_default(),
         location,
+        calendar: me.to_string(),
     }
 }
 

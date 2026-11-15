@@ -8,6 +8,7 @@
 /// cargo run --bin junior-calendar
 /// ```
 use chrono::{Local, TimeDelta};
+use junior_core::calendar::DAYS_IN_PROMPT;
 use junior_veecle::features::calendar::feed;
 
 #[veecle_os::osal::std::main(telemetry = false)]
@@ -24,7 +25,7 @@ async fn main() {
     for feed in &feeds {
         match feed.fetch(&client).await {
             Ok(ics) => {
-                let events = feed::parse(&ics, &feed.email, now - TimeDelta::days(1), now + TimeDelta::days(3));
+                let events = feed::parse(&ics, &feed.email, now - TimeDelta::days(1), now + TimeDelta::days(DAYS_IN_PROMPT + 1));
                 println!("{}: {} events in the coming days", feed.email, events.len());
                 agenda.extend(events);
             }

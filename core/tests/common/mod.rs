@@ -78,5 +78,6 @@ pub fn meeting(title: &str, start: &str, end: &str) -> CalendarEvent {
         mine: Some(PartStat::Accepted),
         description: String::new(),
         location: None,
+        calendar: "ana@example.com".into(),
     }
 }

@@ -903,6 +903,7 @@ fn meeting_now() -> CalendarEvent {
         mine: Some(PartStat::Accepted),
         description: String::new(),
         location: None,
+        calendar: "ana@example.com".into(),
     }
 }
 
