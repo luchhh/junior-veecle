@@ -8,6 +8,8 @@
 /// [memory::tidy_at]), and at startup for what was left, the [Tidier] tidies the new notes
 /// up. The new lists are saved, the change is logged, and they are published again. After a
 /// failure it tries again later, and gives up for a while after a few (see [TidySchedule]).
+/// The new diary lines go to mem0 ([MemoryClient]); if it fails, the history file still has
+/// them.
 ///
 /// The tidy-up time is wall-clock time, so the actor never sleeps more than a minute at once:
 /// a clock jump (e.g. the time sync after a boot) costs at most that.
@@ -20,23 +22,25 @@ use junior_core::tidy;
 use veecle_os::runtime::{Reader, Writer};
 
 use super::{Memory, MemoryFiles, Notes, Remembered, RememberedTaken};
-use crate::clients::Tidier;
+use crate::clients::{MemoryClient, Tidier};
 
-/// What the memory actor needs: where the notes and the lists are, and the tidy-up model.
-pub struct MemorySetup<T> {
+/// What the memory actor needs: where the notes and the lists are, the tidy-up model and the
+/// diary.
+pub struct MemorySetup<T, D> {
     pub notes: Notes,
     pub files: MemoryFiles,
     pub tidier: T,
+    pub diary: D,
 }
 
 #[veecle_os::runtime::actor]
-pub async fn memory_actor<T: Tidier + 'static>(
-    #[init_context] setup: MemorySetup<T>,
+pub async fn memory_actor<T: Tidier + 'static, D: MemoryClient + 'static>(
+    #[init_context] setup: MemorySetup<T, D>,
     mut remembered_in: Reader<'_, Remembered>,
     mut taken_out: Writer<'_, RememberedTaken>,
     mut memory_out: Writer<'_, Memory>,
 ) -> std::convert::Infallible {
-    let MemorySetup { notes, files, tidier } = &setup;
+    let MemorySetup { notes, files, tidier, diary } = &setup;
     let now = Local::now();
     notes.delete_before((now - NOTES_KEPT).date_naive());
     let mut lists = files.load();
@@ -74,13 +78,17 @@ pub async fn memory_actor<T: Tidier + 'static>(
                 notes.delete_before((Local::now() - NOTES_KEPT).date_naive());
             }
             () = at_time(next) => {
-                match tidy_up(tidier, files, &mut lists, &mut untidied).await {
-                    Ok(_diary) => schedule.succeeded(),
+                let (lines, result) = tidy_up(tidier, files, &mut lists, &mut untidied).await;
+                match result {
+                    Ok(()) => schedule.succeeded(),
                     Err(e) if schedule.failed(Local::now()) => eprintln!(
                         "[Memory] ERROR: tidy-up failed {} times in a row, giving up until a new note or a restart: {e}",
                         memory::MAX_FAILURES
                     ),
                     Err(e) => eprintln!("[Memory] tidy-up failed, trying again in {} min: {e}", memory::RETRY_AFTER.num_minutes()),
+                }
+                if let Err(e) = diary.add_diary(&lines).await {
+                    eprintln!("[Memory] can't add {} lines to the diary (they are in the history): {e}", lines.len());
                 }
                 lists.expire(Local::now().date_naive());
                 if lists != memory.lists {
@@ -93,14 +101,25 @@ pub async fn memory_actor<T: Tidier + 'static>(
 }
 
 /// Tidies the notes up, in batches, and saves the lists after each one. Returns the new diary
-/// lines.
+/// lines of the batches that were saved, even if a later one failed.
 async fn tidy_up<T: Tidier>(
     tidier: &T,
     files: &MemoryFiles,
     lists: &mut Lists,
     untidied: &mut Vec<Note>,
-) -> Result<Vec<DiaryLine>, String> {
+) -> (Vec<DiaryLine>, Result<(), String>) {
     let mut diary = vec![];
+    let result = tidy_batches(tidier, files, lists, untidied, &mut diary).await;
+    (diary, result)
+}
+
+async fn tidy_batches<T: Tidier>(
+    tidier: &T,
+    files: &MemoryFiles,
+    lists: &mut Lists,
+    untidied: &mut Vec<Note>,
+    diary: &mut Vec<DiaryLine>,
+) -> Result<(), String> {
     while !untidied.is_empty() {
         let now = Local::now();
         lists.expire(now.date_naive());
@@ -123,7 +142,7 @@ async fn tidy_up<T: Tidier>(
         untidied.retain(|n| n.at > until);
         diary.extend(tidied.diary);
     }
-    Ok(diary)
+    Ok(())
 }
 
 /// Resolves at `at` (at once, if it passed); never, without it.

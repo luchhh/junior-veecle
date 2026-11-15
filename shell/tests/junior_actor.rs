@@ -5,7 +5,7 @@ use junior_core::camera::NO_PERMISSION;
 use junior_core::{BodyCommand, CalendarEvent, Intent, PartStat, Reminder, Reply, Speech, Turn};
 use junior_protocol::Emotion;
 use junior_veecle::features::junior::JuniorActor;
-use junior_veecle::clients::{AudioPrompt, AudioToText, Camera, ClientError, LocalListener, Tidier};
+use junior_veecle::clients::{AudioPrompt, AudioToText, Camera, ClientError, LocalListener, MemoryClient, Tidier};
 use junior_veecle::features::body::{BodyCommands, BodyTaken};
 use junior_veecle::features::hearing::AudioChunk;
 use junior_veecle::features::initiative::Initiative;
@@ -974,6 +974,27 @@ impl Tidier for MockTidier {
     }
 }
 
+/// A diary that keeps the lines it got.
+struct MockDiary {
+    lines: Arc<Mutex<Vec<String>>>,
+}
+
+impl MemoryClient for MockDiary {
+    fn add_diary(
+        &self,
+        lines: &[junior_core::memory::DiaryLine],
+    ) -> impl std::future::Future<Output = Result<(), ClientError>> + Send {
+        self.lines.lock().unwrap().extend(lines.iter().map(|l| l.what.clone()));
+        async { Ok(()) }
+    }
+
+    fn all(
+        &self,
+    ) -> impl std::future::Future<Output = Result<Vec<(chrono::DateTime<chrono::Local>, String)>, ClientError>> + Send {
+        async { Ok(vec![]) }
+    }
+}
+
 #[test]
 fn the_notes_bring_back_the_session_keep_every_turn_and_are_tidied_up() {
     let calls = Arc::new(Mutex::new(Calls::default()));
@@ -984,6 +1005,8 @@ fn the_notes_bring_back_the_session_keep_every_turn_and_are_tidied_up() {
     let files = MemoryFiles::new(&dir);
     let inputs = Arc::new(Mutex::new(vec![]));
     let tidier = MockTidier { inputs: inputs.clone() };
+    let diary_lines = Arc::new(Mutex::new(vec![]));
+    let diary = MockDiary { lines: diary_lines.clone() };
     // Before the restart: a turn 10 minutes ago, and one 40 days ago.
     let now = chrono::Local::now();
     let before = |minutes, n: u32| junior_core::Note {
@@ -1000,7 +1023,7 @@ fn the_notes_bring_back_the_session_keep_every_turn_and_are_tidied_up() {
         store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda, Remembered, RememberedTaken, Memory],
 
         actors: [
-            MemoryActor<MockTidier>: MemorySetup { notes: notes.clone(), files: files.clone(), tidier },
+            MemoryActor<MockTidier, MockDiary>: MemorySetup { notes: notes.clone(), files: files.clone(), tidier, diary },
             JuniorActor<MockClient>: mock,
         ],
 
@@ -1039,6 +1062,8 @@ fn the_notes_bring_back_the_session_keep_every_turn_and_are_tidied_up() {
     assert_eq!(files.load(), lists());
     assert_eq!(files.tidied_until(), Some(before(10, 9).at).map(|at| at.with_timezone(&chrono::Local)));
     assert!(std::fs::read_to_string(dir.join("memory-history.jsonl")).unwrap().contains("Marta dijo user 9."));
-    assert_eq!(calls.asks[2].1, "Who they are:\n- Marta tiene 35 años.");
+    assert_eq!(*diary_lines.lock().unwrap(), ["Marta dijo user 9."]);
+    assert_eq!(calls.asks[2].1, "Who they are:
+- Marta tiene 35 años.");
     let _ = std::fs::remove_dir_all(dir);
 }

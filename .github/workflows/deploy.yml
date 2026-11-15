@@ -22,6 +22,16 @@ jobs:
       - name: Build
         run: cargo build --manifest-path ~/junior-veecle/Cargo.toml
 
+      # Junior's diary needs the server's `infer` field: an older server ignores it and lets
+      # mem0's model rewrite the lines.
+      - name: Update the mem0 server
+        run: |
+          if ! cmp -s ~/junior-veecle/scripts/mem0-server.py /usr/local/bin/mem0-server.py; then
+            sudo cp ~/junior-veecle/scripts/mem0-server.py /usr/local/bin/mem0-server.py
+            sudo systemctl restart junior-mem0
+            echo "mem0 server updated"
+          fi
+
       - name: Restart Junior
         run: |
           sudo systemctl restart junior

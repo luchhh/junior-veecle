@@ -18,7 +18,8 @@
 ///
 /// ```sh
 /// cargo run --bin junior-memory migrate [FILE]   # one tidy-up of mem0's memories, to FILE
-/// cargo run --bin junior-memory apply FILE       # FILE becomes "quién soy" and "estos días"
+/// cargo run --bin junior-memory apply FILE       # FILE becomes "quién soy" and "estos días",
+///                                                # and its diary lines go to mem0
 /// ```
 ///
 /// `apply` needs Junior stopped: its memory actor keeps its own copy of the lists, and a
@@ -51,7 +52,7 @@ async fn main() {
         }
         Some("try") => try_tidy_up(&files).await,
         Some("migrate") => migrate(&files, file(args.get(1))).await,
-        Some("apply") => apply(&files, file(args.get(1))),
+        Some("apply") => apply(&files, file(args.get(1))).await,
         Some(other) => Err(format!("unknown command {other:?}: use try, migrate or apply")),
     };
     if let Err(e) = result {
@@ -107,7 +108,7 @@ async fn migrate(files: &MemoryFiles, out: PathBuf) -> Result<(), String> {
     Ok(())
 }
 
-fn apply(files: &MemoryFiles, file: PathBuf) -> Result<(), String> {
+async fn apply(files: &MemoryFiles, file: PathBuf) -> Result<(), String> {
     if junior_is_running() {
         return Err("Junior is running, and a tidy-up would write over the new lists: \
                     sudo systemctl stop junior, apply, then sudo systemctl start junior"
@@ -119,7 +120,8 @@ fn apply(files: &MemoryFiles, file: PathBuf) -> Result<(), String> {
     // Checked like a tidy-up, but it may replace the lists completely.
     let tidied = tidy::check(&text, &Lists::default(), now)?;
     files.save(&before, &tidied.lists, &tidied.diary, now).map_err(|e| format!("can't save: {e}"))?;
-    print_lists(&tidied.lists);
+    print_tidied(&tidied);
+    Mem0Client::from_env().add_diary(&tidied.diary).await.map_err(|e| format!("can't add the diary to mem0: {e}"))?;
     println!("\nSaved in {}. Restart Junior to use it.", files.dir().display());
     Ok(())
 }

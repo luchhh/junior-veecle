@@ -16,7 +16,7 @@ use junior_veecle::features::{
     body::CommandExecutorActor, calendar::CalendarActor, face::DisplayActor, hearing::AudioCaptureActor,
     initiative::InitiativeActor, junior::JuniorActor, memory::{MemoryActor, MemoryFiles, MemorySetup, Notes}, reminders::ReminderActor,
 };
-use junior_veecle::clients::{JuniorClient, LocalListenerClient, OpenAiClient, OpenAiTidier};
+use junior_veecle::clients::{JuniorClient, LocalListenerClient, Mem0Client, OpenAiClient, OpenAiTidier};
 use junior_veecle::osal::camera::V4l2Camera;
 
 #[veecle_os::osal::std::main(telemetry = false)]
@@ -57,10 +57,11 @@ async fn main() {
             InitiativeActor,
             ReminderActor,
             CalendarActor,
-            MemoryActor<OpenAiTidier>: MemorySetup {
+            MemoryActor<OpenAiTidier, Mem0Client>: MemorySetup {
                 notes: Notes::from_env(),
                 files: MemoryFiles::from_env(),
                 tidier: OpenAiTidier::from_env(),
+                diary: Mem0Client::from_env(),
             },
         ],
     }

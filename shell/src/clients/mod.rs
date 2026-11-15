@@ -1,6 +1,7 @@
 //! The clients Junior talks to, behind traits so the actors can be tested with mocks: the
 //! model (OpenAI), the tidy-up model, the old memory (mem0), the local listener and the camera.
 use chrono::{DateTime, Local};
+use junior_core::memory::DiaryLine;
 use junior_core::{Reply, Turn};
 
 pub type ClientError = Box<dyn std::error::Error + Send + Sync>;
@@ -77,8 +78,11 @@ pub trait Camera: Send + Sync {
     ) -> impl std::future::Future<Output = Result<(), ClientError>> + Send;
 }
 
-/// The memory sidecar (mem0) on the robot.
+/// The memory sidecar (mem0) on the robot: it keeps Junior's diary, searchable by meaning.
 pub trait MemoryClient: Send + Sync {
+    /// Adds the lines to the diary as they are, without mem0's model rewriting them.
+    fn add_diary(&self, lines: &[DiaryLine]) -> impl std::future::Future<Output = Result<(), ClientError>> + Send;
+
     /// All the memories of the old memory system, with when each was saved, oldest first. Only
     /// to start the new memory from them (`junior-memory migrate`).
     fn all(&self) -> impl std::future::Future<Output = Result<Vec<(DateTime<Local>, String)>, ClientError>> + Send;

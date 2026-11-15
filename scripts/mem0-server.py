@@ -2,7 +2,8 @@
 """Self-hosted mem0 memory server for Junior.
 
 Exposes a minimal REST API that the Rust client calls:
-  POST /v1/memories/        — extract and store facts from a conversation turn
+  POST /v1/memories/        — store memories: as given with infer=false (Junior's diary), or
+                              extract facts from a conversation turn
   POST /v1/memories/search/ — retrieve relevant memories by semantic query
   GET  /v1/memories/        — list all stored memories (for inspection)
 """
@@ -58,6 +59,9 @@ app = FastAPI()
 class AddRequest(BaseModel):
     messages: list
     user_id: str
+    # False stores each message as it is (only its embedding is computed), without mem0's model.
+    infer: bool = True
+    metadata: dict | None = None
 
 
 class SearchRequest(BaseModel):
@@ -75,9 +79,9 @@ def _results_list(raw) -> list:
 
 @app.post("/v1/memories/")
 def add_memory(req: AddRequest):
-    result = memory.add(req.messages, user_id=req.user_id)
-    extracted = _results_list(result)
-    logger.info("add user=%s extracted=%d facts", req.user_id, len(extracted))
+    result = memory.add(req.messages, user_id=req.user_id, infer=req.infer, metadata=req.metadata)
+    stored = _results_list(result)
+    logger.info("add user=%s infer=%s stored=%d", req.user_id, req.infer, len(stored))
     return result
 
 
