@@ -56,10 +56,14 @@ impl IdleTimer {
 
 /// A random delay within `minutes`, to the second, so Junior doesn't feel like a clock.
 pub fn random_delay(minutes: &RangeInclusive<u64>) -> Duration {
-    use std::hash::{BuildHasher, Hasher};
-    let random = std::collections::hash_map::RandomState::new().build_hasher().finish();
     let (min, max) = (minutes.start() * 60, minutes.end().max(minutes.start()) * 60);
-    Duration::from_secs(min + random % (max - min + 1))
+    Duration::from_secs(min + random() % (max - min + 1))
+}
+
+/// A random number, good enough for timing and for drawing the kind of initiative.
+fn random() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    std::collections::hash_map::RandomState::new().build_hasher().finish()
 }
 
 /// Parses a range like `20-30` (minutes, at least 1).
@@ -110,7 +114,7 @@ pub async fn initiative_actor(
                     seq += 1;
                     let idle_minutes = timer.idle_minutes(now);
                     println!("[Initiative] idle for {idle_minutes} min, taking the initiative");
-                    initiative_out.write(Initiative { idle_minutes, seq }).await;
+                    initiative_out.write(Initiative { idle_minutes, roll: random(), seq }).await;
                 }
                 timer.retry(now, random_delay(&minutes));
             }

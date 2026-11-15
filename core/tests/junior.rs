@@ -42,9 +42,9 @@ fn asleep_only_the_wake_up_phrase_is_checked() {
 #[test]
 fn initiatives_stop_when_nobody_answers_until_someone_talks() {
     let mut junior = Junior::default();
-    let idle = || Event::NobodyTalked { minutes: 25 };
+    let idle = || Event::NobodyTalked { minutes: 25, roll: 0 };
     for _ in 0..MAX_UNANSWERED_INITIATIVES {
-        assert_eq!(ask(junior.start_turn(idle(), t0())), Ask::Initiative { idle_minutes: 25 });
+        assert!(matches!(ask(junior.start_turn(idle(), t0())), Ask::Initiative { idle_minutes: 25, .. }));
         junior.finish_turn(reply([say("hola")]), t0());
     }
     assert_eq!(junior.start_turn(idle(), t0()), Step::Nothing);
@@ -54,7 +54,7 @@ fn initiatives_stop_when_nobody_answers_until_someone_talks() {
     assert_eq!(junior.start_turn(idle(), t0()), Step::Nothing);
 
     turn(&mut junior, spoke(), reply([say("vale")]), t0());
-    assert_eq!(ask(junior.start_turn(idle(), t0())), Ask::Initiative { idle_minutes: 25 });
+    assert!(matches!(ask(junior.start_turn(idle(), t0())), Ask::Initiative { idle_minutes: 25, .. }));
 }
 
 #[test]
@@ -66,7 +66,7 @@ fn the_session_has_the_voice_turns_and_what_junior_said_on_its_own() {
     assert_eq!(junior.add_transcript(Some("user 1".into()), t0()), Some(user_turn.clone()));
 
     // What Junior says on its own goes into the session too.
-    turn(&mut junior, Event::NobodyTalked { minutes: 25 }, reply([say("idle 25")]), t0());
+    turn(&mut junior, Event::NobodyTalked { minutes: 25, roll: 0 }, reply([say("idle 25")]), t0());
     // Nothing said, nothing kept.
     turn(&mut junior, Event::PhotoTaken, reply([Intent::Emotion(Emotion::Love)]), t0());
 

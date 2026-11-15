@@ -21,7 +21,7 @@ fn every_turn_of_the_session_becomes_a_note() {
     let mut junior = Junior::default();
     turn(&mut junior, spoke(), reply([say("junior 1")]), t0());
     junior.add_transcript(Some("user 1".into()), t0());
-    turn(&mut junior, Event::NobodyTalked { minutes: 25 }, reply([say("idle 25")]), after(t0(), 30));
+    turn(&mut junior, Event::NobodyTalked { minutes: 25, roll: 0 }, reply([say("idle 25")]), after(t0(), 30));
 
     assert_eq!(
         junior.take_notes(),

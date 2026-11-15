@@ -114,7 +114,7 @@ pub async fn junior_actor<
             }
             initiative = initiative_in.wait_for_update() => {
                 let Some(initiative) = initiative.read_cloned() else { continue };
-                break (Event::NobodyTalked { minutes: initiative.idle_minutes }, Payload::None);
+                break (Event::NobodyTalked { minutes: initiative.idle_minutes, roll: initiative.roll }, Payload::None);
             }
             () = camera_turns_off(junior.camera_until()) => break (Event::CameraTimedOut, Payload::None),
             chunk = audio_in.wait_for_update() => {
@@ -314,9 +314,9 @@ impl<C: AudioPrompt + AudioToText + LocalListener + Camera> Shell<'_, C> {
 
         self.thinking_out.write(Thinking { active: true }).await;
         let result = match (&ask, payload) {
-            (Ask::Initiative { idle_minutes }, _) => {
-                println!("[Junior] taking the initiative after {idle_minutes} min");
-                AudioPrompt::initiate(client, *idle_minutes, &history, &memory, &context).await
+            (Ask::Initiative { idle_minutes, kind, note }, _) => {
+                println!("[Junior] taking the initiative after {idle_minutes} min: {}", kind.as_deref().unwrap_or("any"));
+                AudioPrompt::initiate(client, note, &history, &memory, &context).await
             }
             (Ask::Reminders { note } | Ask::Upcoming { note }, _) => AudioPrompt::remind(client, note, &history, &memory, &context).await,
             (Ask::Photo, Payload::Photo(jpeg)) => AudioPrompt::look(client, jpeg, &history, &memory, &context).await,

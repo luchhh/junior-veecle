@@ -52,7 +52,7 @@ fn when_junior_cant_talk_freely_an_initiative_is_dropped_and_a_reminder_is_a_fix
     turn(&mut asleep, spoke(), reply([Intent::Sleep]), t0());
 
     for junior in [&mut quiet, &mut asleep] {
-        assert_eq!(junior.start_turn(Event::NobodyTalked { minutes: 25 }, t0()), Step::Nothing);
+        assert_eq!(junior.start_turn(Event::NobodyTalked { minutes: 25, roll: 0 }, t0()), Step::Nothing);
         assert_eq!(junior.start_turn(Event::ReminderDue(vec![laundry.clone()]), t0()), fixed);
     }
 

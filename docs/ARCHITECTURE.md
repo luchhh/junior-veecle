@@ -245,7 +245,7 @@ core/                    junior-core: the rules. No veecle-os, no tokio
   plan.rs                Reply, Intent, Plan, BodyCommand
   availability.rs        Availability, Speech
   memory.rs, tidy.rs      what Junior remembers, and the tidy-up
-  reminders.rs, camera.rs, session.rs, quiet.rs, wake.rs, time.rs
+  initiative.rs, reminders.rs, camera.rs, session.rs, quiet.rs, wake.rs, time.rs
 shell/                   junior-veecle: the actors and the I/O
   src/features/          one folder per feature: its actors, its slots, its other files
     junior/              the junior actor; Availability, Sleeping, Thinking

@@ -12,6 +12,7 @@
 ///
 /// It is pure: no slots, no network, no clock. Anything that must survive a restart is saved
 /// by the actor that owns it (e.g. the reminders); `Junior` only sees the open list.
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use chrono::{DateTime, Local};
@@ -21,6 +22,7 @@ use crate::availability::{Availability, Speech};
 use crate::calendar::{self, CalendarEvent};
 use crate::camera::{self, CameraPermission};
 use crate::event::Event;
+use crate::initiative::{self, Initiatives};
 use crate::memory::{self, Lists, Note};
 use crate::plan::{BodyCommand, Intent, Plan, Reply, Then};
 use crate::quiet::Quiet;
@@ -67,8 +69,9 @@ pub struct Prompt {
 pub enum Ask {
     /// Answer the audio the user said.
     Audio,
-    /// Start something, or do nothing.
-    Initiative { idle_minutes: u64 },
+    /// Start something, or do nothing; `note` says what (see [crate::initiative]), from the
+    /// kind drawn, if any.
+    Initiative { idle_minutes: u64, kind: Option<String>, note: String },
     /// Say the due reminders; `note` says which.
     Reminders { note: String },
     /// Tell the user about coming events; `note` says which.
@@ -98,6 +101,8 @@ pub struct Junior {
     quiet: Quiet,
     /// Initiatives in a row nobody answered.
     unanswered_initiatives: u32,
+    /// The kind of the last initiative, so the next one is another.
+    last_initiative: Option<String>,
     session: Session,
     camera: CameraPermission,
     /// The open reminders, for the prompt.
@@ -232,13 +237,13 @@ impl Junior {
                 println!("[Junior] initiative dropped: Junior can't talk freely");
                 return Step::Nothing;
             }
-            Event::NobodyTalked { minutes } => {
+            Event::NobodyTalked { minutes, roll } => {
                 if self.unanswered_initiatives >= MAX_UNANSWERED_INITIATIVES {
                     println!("[Junior] initiative skipped: {} in a row unanswered", self.unanswered_initiatives);
                     return Step::Nothing;
                 }
                 self.unanswered_initiatives += 1;
-                Ask::Initiative { idle_minutes: *minutes }
+                self.initiative(*minutes, *roll, now)
             }
             // Only "Recordatorio." in a meeting; the reminders come back after it.
             Event::ReminderDue(due) if speech == Speech::Brief => {
@@ -482,6 +487,34 @@ impl Junior {
     /// When the meeting going on now ends, with its grace time.
     fn meeting_until(&self, now: Now) -> Option<DateTime<Local>> {
         calendar::meeting_until(self.agenda.as_deref()?, now.local)
+    }
+
+    /// Draws the kind of initiative (see [crate::initiative]) among those Junior has something
+    /// to talk about for, and not the same as last time.
+    fn initiative(&mut self, idle_minutes: u64, roll: u64, now: Now) -> Ask {
+        static INITIATIVES: OnceLock<Result<Initiatives, String>> = OnceLock::new();
+        match INITIATIVES.get_or_init(|| Initiatives::parse(initiative::PROMPT)) {
+            Ok(initiatives) => {
+                let holds = |when: initiative::When| when.holds(&self.memory, self.agenda.as_deref(), now.local);
+                let kind = initiatives.pick(holds, self.last_initiative.as_deref(), roll);
+                self.last_initiative = kind.map(|k| k.name.clone());
+                Ask::Initiative {
+                    idle_minutes,
+                    kind: kind.map(|k| k.name.clone()),
+                    note: initiatives.note(idle_minutes, kind),
+                }
+            }
+            // The tests read the prompt, so this is only a safety net.
+            Err(e) => {
+                eprintln!("[Junior] can't read the initiative prompt: {e}");
+                let note = format!(
+                    "Nobody has talked to you for {idle_minutes} minutes. If you feel like it, start \
+                     something on your own: say something, show an emotion or move a little. You \
+                     can also do nothing."
+                );
+                Ask::Initiative { idle_minutes, kind: None, note }
+            }
+        }
     }
 
     /// What the model needs to know about right now. Each part comes from its module.

@@ -7,6 +7,7 @@ pub mod availability;
 pub mod calendar;
 pub mod camera;
 pub mod event;
+pub mod initiative;
 pub mod junior;
 pub mod memory;
 pub mod plan;

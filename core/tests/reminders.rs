@@ -35,7 +35,7 @@ fn only_a_voice_turn_changes_reminders() {
     assert_eq!(plan.reminders.add.len(), 1);
     assert_eq!((plan.reminders.add[0].what.as_str(), plan.reminders.add[0].at), ("la ropa", at("2026-11-12 20:51")));
 
-    for event in [Event::NobodyTalked { minutes: 25 }, Event::PhotoTaken] {
+    for event in [Event::NobodyTalked { minutes: 25, roll: 0 }, Event::PhotoTaken] {
         let plan = turn(&mut Junior::default(), event, asked(), t0());
         assert_eq!(plan.body, [BodyCommand::Say("Vale".into())]);
         assert!(plan.reminders.is_empty(), "{:?}", plan.reminders);

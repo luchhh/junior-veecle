@@ -14,7 +14,8 @@ pub enum Event {
     /// The local transcript of a sound heard while asleep.
     HeardWhileAsleep(String),
     /// Nobody talked to Junior for this many minutes: it may start something on its own.
-    NobodyTalked { minutes: u64 },
+    /// `roll` is a random number, to draw what kind of initiative (see [crate::initiative]).
+    NobodyTalked { minutes: u64, roll: u64 },
     /// These reminders are due: Junior says them in its own words.
     ReminderDue(Vec<Reminder>),
     /// Junior took a photo: it reacts to what it sees.

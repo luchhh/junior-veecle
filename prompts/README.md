@@ -4,6 +4,8 @@
 
 `tidy.md` is the prompt of the tidy-up, which turns the conversation into what Junior remembers (see "Memory" in `docs/ARCHITECTURE.md`). The tidy-up also gets `about.md`, so it knows who the user is.
 
+`initiative.md` is what Junior can start on its own when nobody talked to it for a while. Each `##` is a kind of initiative, with its `weight` (how often, compared with the others), maybe `when` (only when Junior has something to talk about for it: `these_days`, `today`, `meeting_ended`), and its text. Each time, one kind is drawn among those that fit, not the same as last time, and the model only gets that one.
+
 ## Giving Junior its personality
 
 Who Junior is and who it lives with comes from `~/.junior/about.md` on the robot. Junior reads it at startup, after `system.md`. The easiest start is to copy the example and make it yours:

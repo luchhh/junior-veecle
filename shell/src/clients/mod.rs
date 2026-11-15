@@ -34,11 +34,11 @@ pub trait AudioPrompt: Send + Sync {
         context: &str,
     ) -> impl std::future::Future<Output = Result<Reply, ClientError>> + Send;
 
-    /// Nobody has talked to Junior for `idle_minutes`: let it start something on its own,
-    /// or do nothing.
+    /// Nobody has talked to Junior for a while: let it start something on its own, or do
+    /// nothing. `note` says what (see `junior_core::initiative`).
     fn initiate(
         &self,
-        idle_minutes: u64,
+        note: &str,
         history: &[Turn],
         memory: &str,
         context: &str,
@@ -131,12 +131,12 @@ impl<A: AudioPrompt, W: Send + Sync, K: Send + Sync> AudioPrompt
 
     fn initiate(
         &self,
-        idle_minutes: u64,
+        note: &str,
         history: &[Turn],
         memory: &str,
         context: &str,
     ) -> impl std::future::Future<Output = Result<Reply, ClientError>> + Send {
-        self.audio.initiate(idle_minutes, history, memory, context)
+        self.audio.initiate(note, history, memory, context)
     }
 
     fn remind(

@@ -96,11 +96,13 @@ impl AudioPrompt for MockClient {
 
     fn initiate(
         &self,
-        idle_minutes: u64,
+        note: &str,
         history: &[Turn],
         _memory: &str,
         _context: &str,
     ) -> impl std::future::Future<Output = Result<Reply, ClientError>> + Send {
+        // The note starts with "Nobody has talked to you for N minutes".
+        let idle_minutes: u64 = note.split_whitespace().find_map(|w| w.parse().ok()).unwrap_or_default();
         self.calls.lock().unwrap().initiatives.push((idle_minutes, history.to_vec()));
         // Also tries to add a reminder on its own: it must be dropped.
         let intents = vec![
@@ -413,17 +415,17 @@ fn initiatives_stop_when_nobody_answers_until_someone_talks() {
 
             // Two initiatives nobody answers: Junior speaks up both times.
             for seq in [101, 102] {
-                initiative_out.write(Initiative { idle_minutes: 25, seq }).await;
+                initiative_out.write(Initiative { idle_minutes: 25, roll: 0, seq }).await;
                 assert_eq!(said(&take(&mut commands_in, &mut taken_out).await), ["idle 25"]);
             }
 
             // The third is skipped: the next commands answer chunk 2.
-            initiative_out.write(Initiative { idle_minutes: 50, seq: 103 }).await;
+            initiative_out.write(Initiative { idle_minutes: 50, roll: 0, seq: 103 }).await;
             audio_out.write(chunk(2)).await;
             assert_eq!(said(&take(&mut commands_in, &mut taken_out).await), ["junior 2"]);
 
             // Someone talked, so Junior may take the initiative again.
-            initiative_out.write(Initiative { idle_minutes: 30, seq: 104 }).await;
+            initiative_out.write(Initiative { idle_minutes: 30, roll: 0, seq: 104 }).await;
             assert_eq!(said(&take(&mut commands_in, &mut taken_out).await), ["idle 30"]);
         },
     });

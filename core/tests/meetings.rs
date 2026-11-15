@@ -53,7 +53,7 @@ fn junior_sleeps_through_a_meeting_and_wakes_up_after_it() {
 
     // Nothing it hears goes to the cloud, and it takes no initiative.
     assert_eq!(junior.start_turn(spoke(), in_meeting), Step::CheckWakePhrase);
-    assert_eq!(junior.start_turn(Event::NobodyTalked { minutes: 25 }, in_meeting), Step::Nothing);
+    assert_eq!(junior.start_turn(Event::NobodyTalked { minutes: 25, roll: 0 }, in_meeting), Step::Nothing);
 
     // At 19:24 the meeting goes on.
     assert_eq!(junior.start_turn(Event::MeetingEnded, after(t0(), 33)), Step::Nothing);

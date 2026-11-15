@@ -205,21 +205,14 @@ impl AudioPrompt for OpenAiClient {
 
     async fn initiate(
         &self,
-        idle_minutes: u64,
+        note: &str,
         history: &[Turn],
         memory: &str,
         context: &str,
     ) -> Result<Reply, ClientError> {
         let mut messages = self.conversation(history, memory, context);
         // A system note, not a user message: nobody said this.
-        messages.push(serde_json::json!({
-            "role": "system",
-            "content": format!(
-                "Nobody has talked to you for {idle_minutes} minutes. If you feel like it, start \
-                 something on your own: say something, show an emotion or move a little. You can \
-                 also do nothing."
-            ),
-        }));
+        messages.push(serde_json::json!({ "role": "system", "content": note }));
 
         // gpt-audio refuses requests without audio in or out; gpt-4o is its text sibling.
         self.chat_completion(serde_json::json!({

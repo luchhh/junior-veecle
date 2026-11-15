@@ -29,7 +29,7 @@ fn the_camera_is_allowed_for_the_requested_minutes_at_most_an_hour() {
 #[test]
 fn an_initiative_cannot_allow_the_camera() {
     let mut junior = Junior::default();
-    let plan = turn(&mut junior, Event::NobodyTalked { minutes: 25 }, reply([Intent::AllowCamera { minutes: 10.0 }, say("hola")]), t0());
+    let plan = turn(&mut junior, Event::NobodyTalked { minutes: 25, roll: 0 }, reply([Intent::AllowCamera { minutes: 10.0 }, say("hola")]), t0());
     assert_eq!(plan.body, [BodyCommand::Say("hola".into())]);
     assert_eq!(junior.camera_until(), None);
 }
@@ -39,7 +39,7 @@ fn only_someone_talking_can_allow_the_camera() {
     let mut junior = Junior::default();
 
     // From an initiative or a look: ignored, silently.
-    for event in [Event::NobodyTalked { minutes: 25 }, Event::PhotoTaken] {
+    for event in [Event::NobodyTalked { minutes: 25, roll: 0 }, Event::PhotoTaken] {
         let asked = reply([Intent::AllowCamera { minutes: 10.0 }, Intent::Look, say("hola")]);
         let plan = turn(&mut junior, event, asked, t0());
         assert_eq!(plan.body, [BodyCommand::Say("hola".into())]);
@@ -63,7 +63,7 @@ fn look_works_only_while_allowed() {
     assert_eq!(plan.then, Then::Nothing);
 
     let mut junior = with_camera(now);
-    let plan = turn(&mut junior, Event::NobodyTalked { minutes: 25 }, reply([Intent::Look]), after(now, 1));
+    let plan = turn(&mut junior, Event::NobodyTalked { minutes: 25, roll: 0 }, reply([Intent::Look]), after(now, 1));
     assert!(plan.body.is_empty(), "{:?}", plan.body);
     assert_eq!(plan.then, Then::Look);
 
