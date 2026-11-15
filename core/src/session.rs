@@ -21,8 +21,10 @@ pub struct Session {
 }
 
 impl Session {
+    /// Keeps the turns in time order, so turns restored after a newer one still leave first.
     pub fn push(&mut self, at: Instant, turn: Turn) {
-        self.turns.push_back((at, turn));
+        let i = self.turns.partition_point(|(t, _)| *t <= at);
+        self.turns.insert(i, (at, turn));
         if self.turns.len() > MAX_SESSION_TURNS {
             self.turns.pop_front();
         }

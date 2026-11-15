@@ -14,6 +14,7 @@ use junior_veecle::features::initiative::Initiative;
 use junior_veecle::features::junior::{Availability, Sleeping, Thinking};
 use junior_veecle::features::reminders::{ReminderChange, ReminderDue, Reminders};
 use junior_veecle::features::calendar::Agenda;
+use junior_veecle::features::memory::{Memory, MemoryActor, Notes, Remembered, RememberedTaken};
 use veecle_os::runtime::{Reader, Writer};
 
 /// What the actor handed to the client, so the test can check it afterwards.
@@ -262,7 +263,7 @@ fn junior_remembers_the_transcript_and_the_reply() {
     let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false, mem0_hangs_after: None };
 
     veecle_os_test::block_on_future(veecle_os_test::execute! {
-        store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda],
+        store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda, Remembered, RememberedTaken, Memory],
 
         actors: [
             JuniorActor<MockClient>: mock,
@@ -280,6 +281,9 @@ fn junior_remembers_the_transcript_and_the_reply() {
             mut _changes: Reader<'a, ReminderChange>,
             mut _availability: Reader<'a, Availability>,
             mut _agenda: Writer<'a, Agenda>,
+            mut _remembered: Reader<'a, Remembered>,
+            mut _remembered_taken: Writer<'a, RememberedTaken>,
+            mut _memory: Writer<'a, Memory>,
         | {
             // A third turn makes sure the first two were stored: the actor stores a turn before reading the next chunk.
             for seq in 1..=3 {
@@ -308,7 +312,7 @@ fn asleep_only_listens_locally_until_the_wake_up_phrase() {
     let mock = MockClient { calls: calls.clone(), sleep_on: Some(1), remind_fails: false, mem0_hangs_after: None };
 
     veecle_os_test::block_on_future(veecle_os_test::execute! {
-        store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda],
+        store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda, Remembered, RememberedTaken, Memory],
 
         actors: [
             JuniorActor<MockClient>: mock,
@@ -326,6 +330,9 @@ fn asleep_only_listens_locally_until_the_wake_up_phrase() {
             mut _changes: Reader<'a, ReminderChange>,
             mut _availability: Reader<'a, Availability>,
             mut _agenda: Writer<'a, Agenda>,
+            mut _remembered: Reader<'a, Remembered>,
+            mut _remembered_taken: Writer<'a, RememberedTaken>,
+            mut _memory: Writer<'a, Memory>,
         | {
             // "Go to sleep": this turn still runs, then Junior sleeps.
             audio_out.write(chunk(1)).await;
@@ -363,7 +370,7 @@ fn noise_without_speech_never_reaches_the_model() {
     let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false, mem0_hangs_after: None };
 
     veecle_os_test::block_on_future(veecle_os_test::execute! {
-        store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda],
+        store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda, Remembered, RememberedTaken, Memory],
 
         actors: [
             JuniorActor<MockClient>: mock,
@@ -381,6 +388,9 @@ fn noise_without_speech_never_reaches_the_model() {
             mut _changes: Reader<'a, ReminderChange>,
             mut _availability: Reader<'a, Availability>,
             mut _agenda: Writer<'a, Agenda>,
+            mut _remembered: Reader<'a, Remembered>,
+            mut _remembered_taken: Writer<'a, RememberedTaken>,
+            mut _memory: Writer<'a, Memory>,
         | {
             audio_out.write(chunk(1)).await;
             assert_eq!(said(&take(&mut commands_in, &mut taken_out).await), ["junior 1"]);
@@ -404,7 +414,7 @@ fn initiatives_stop_when_nobody_answers_until_someone_talks() {
     let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false, mem0_hangs_after: None };
 
     veecle_os_test::block_on_future(veecle_os_test::execute! {
-        store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda],
+        store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda, Remembered, RememberedTaken, Memory],
 
         actors: [
             JuniorActor<MockClient>: mock,
@@ -422,6 +432,9 @@ fn initiatives_stop_when_nobody_answers_until_someone_talks() {
             mut _changes: Reader<'a, ReminderChange>,
             mut _availability: Reader<'a, Availability>,
             mut _agenda: Writer<'a, Agenda>,
+            mut _remembered: Reader<'a, Remembered>,
+            mut _remembered_taken: Writer<'a, RememberedTaken>,
+            mut _memory: Writer<'a, Memory>,
         | {
             audio_out.write(chunk(1)).await;
             assert_eq!(said(&take(&mut commands_in, &mut taken_out).await), ["junior 1"]);
@@ -463,7 +476,7 @@ fn reminders_from_a_voice_turn_go_to_the_reminder_actor() {
     let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false, mem0_hangs_after: None };
 
     veecle_os_test::block_on_future(veecle_os_test::execute! {
-        store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda],
+        store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda, Remembered, RememberedTaken, Memory],
 
         actors: [
             JuniorActor<MockClient>: mock,
@@ -481,6 +494,9 @@ fn reminders_from_a_voice_turn_go_to_the_reminder_actor() {
             mut changes_in: Reader<'a, ReminderChange>,
             mut _availability: Reader<'a, Availability>,
             mut _agenda: Writer<'a, Agenda>,
+            mut _remembered: Reader<'a, Remembered>,
+            mut _remembered_taken: Writer<'a, RememberedTaken>,
+            mut _memory: Writer<'a, Memory>,
         | {
             reminders_out.write(Reminders { list: vec![reminder(2, "el pelo")] }).await;
             audio_out.write(chunk(REMIND_CHUNK)).await;
@@ -514,7 +530,7 @@ fn a_due_reminder_is_said_in_junior_words() {
     let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false, mem0_hangs_after: None };
 
     veecle_os_test::block_on_future(veecle_os_test::execute! {
-        store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda],
+        store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda, Remembered, RememberedTaken, Memory],
 
         actors: [
             JuniorActor<MockClient>: mock,
@@ -532,6 +548,9 @@ fn a_due_reminder_is_said_in_junior_words() {
             mut _changes: Reader<'a, ReminderChange>,
             mut _availability: Reader<'a, Availability>,
             mut _agenda: Writer<'a, Agenda>,
+            mut _remembered: Reader<'a, Remembered>,
+            mut _remembered_taken: Writer<'a, RememberedTaken>,
+            mut _memory: Writer<'a, Memory>,
         | {
             due_out.write(ReminderDue { reminders: vec![reminder(1, "la ropa")], seq: 1 }).await;
             let sequence = take(&mut commands_in, &mut taken_out).await;
@@ -554,7 +573,7 @@ fn a_due_reminder_is_a_fixed_sentence_if_the_model_fails() {
     let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: true, mem0_hangs_after: None };
 
     veecle_os_test::block_on_future(veecle_os_test::execute! {
-        store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda],
+        store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda, Remembered, RememberedTaken, Memory],
 
         actors: [
             JuniorActor<MockClient>: mock,
@@ -572,6 +591,9 @@ fn a_due_reminder_is_a_fixed_sentence_if_the_model_fails() {
             mut _changes: Reader<'a, ReminderChange>,
             mut _availability: Reader<'a, Availability>,
             mut _agenda: Writer<'a, Agenda>,
+            mut _remembered: Reader<'a, Remembered>,
+            mut _remembered_taken: Writer<'a, RememberedTaken>,
+            mut _memory: Writer<'a, Memory>,
         | {
             due_out.write(ReminderDue { reminders: vec![reminder(1, "la ropa")], seq: 1 }).await;
             let sequence = take(&mut commands_in, &mut taken_out).await;
@@ -594,7 +616,7 @@ fn asleep_a_due_reminder_is_a_fixed_sentence_without_the_model() {
     let mock = MockClient { calls: calls.clone(), sleep_on: Some(1), remind_fails: false, mem0_hangs_after: None };
 
     veecle_os_test::block_on_future(veecle_os_test::execute! {
-        store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda],
+        store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda, Remembered, RememberedTaken, Memory],
 
         actors: [
             JuniorActor<MockClient>: mock,
@@ -612,6 +634,9 @@ fn asleep_a_due_reminder_is_a_fixed_sentence_without_the_model() {
             mut _changes: Reader<'a, ReminderChange>,
             mut _availability: Reader<'a, Availability>,
             mut _agenda: Writer<'a, Agenda>,
+            mut _remembered: Reader<'a, Remembered>,
+            mut _remembered_taken: Writer<'a, RememberedTaken>,
+            mut _memory: Writer<'a, Memory>,
         | {
             audio_out.write(chunk(1)).await;
             take(&mut commands_in, &mut taken_out).await;
@@ -639,7 +664,7 @@ fn quiet_a_due_reminder_is_a_fixed_sentence_without_the_model() {
     let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false, mem0_hangs_after: None };
 
     veecle_os_test::block_on_future(veecle_os_test::execute! {
-        store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda],
+        store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda, Remembered, RememberedTaken, Memory],
 
         actors: [
             JuniorActor<MockClient>: mock,
@@ -657,6 +682,9 @@ fn quiet_a_due_reminder_is_a_fixed_sentence_without_the_model() {
             mut _changes: Reader<'a, ReminderChange>,
             mut availability_in: Reader<'a, Availability>,
             mut _agenda: Writer<'a, Agenda>,
+            mut _remembered: Reader<'a, Remembered>,
+            mut _remembered_taken: Writer<'a, RememberedTaken>,
+            mut _memory: Writer<'a, Memory>,
         | {
             // "Cállate": Junior answers, then its own words are muted, and the others are told.
             audio_out.write(chunk(QUIET_CHUNK)).await;
@@ -689,7 +717,7 @@ fn junior_only_looks_while_the_camera_is_allowed() {
     // The camera window is a tokio timer, so this test needs a runtime with timers.
     let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
     runtime.block_on(veecle_os_test::execute! {
-        store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda],
+        store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda, Remembered, RememberedTaken, Memory],
 
         actors: [
             JuniorActor<MockClient>: mock,
@@ -707,6 +735,9 @@ fn junior_only_looks_while_the_camera_is_allowed() {
             mut _changes: Reader<'a, ReminderChange>,
             mut _availability: Reader<'a, Availability>,
             mut _agenda: Writer<'a, Agenda>,
+            mut _remembered: Reader<'a, Remembered>,
+            mut _remembered_taken: Writer<'a, RememberedTaken>,
+            mut _memory: Writer<'a, Memory>,
         | {
             // Not allowed yet: Junior says so, with a fixed sentence.
             audio_out.write(chunk(LOOK_CHUNK)).await;
@@ -756,7 +787,7 @@ fn a_busy_executor_loses_no_commands() {
 
     let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
     runtime.block_on(veecle_os_test::execute! {
-        store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda],
+        store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda, Remembered, RememberedTaken, Memory],
 
         actors: [
             JuniorActor<MockClient>: mock,
@@ -774,6 +805,9 @@ fn a_busy_executor_loses_no_commands() {
             mut _changes: Reader<'a, ReminderChange>,
             mut _availability: Reader<'a, Availability>,
             mut _agenda: Writer<'a, Agenda>,
+            mut _remembered: Reader<'a, Remembered>,
+            mut _remembered_taken: Writer<'a, RememberedTaken>,
+            mut _memory: Writer<'a, Memory>,
         | {
             audio_out.write(chunk(ALLOW_CHUNK)).await;
             take(&mut commands_in, &mut taken_out).await;
@@ -808,7 +842,7 @@ fn the_reaction_to_a_photo_goes_out_within_the_turn() {
 
     let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
     runtime.block_on(veecle_os_test::execute! {
-        store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda],
+        store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda, Remembered, RememberedTaken, Memory],
 
         actors: [
             JuniorActor<MockClient>: mock,
@@ -826,6 +860,9 @@ fn the_reaction_to_a_photo_goes_out_within_the_turn() {
             mut _changes: Reader<'a, ReminderChange>,
             mut _availability: Reader<'a, Availability>,
             mut _agenda: Writer<'a, Agenda>,
+            mut _remembered: Reader<'a, Remembered>,
+            mut _remembered_taken: Writer<'a, RememberedTaken>,
+            mut _memory: Writer<'a, Memory>,
         | {
             audio_out.write(chunk(ALLOW_CHUNK)).await;
             take(&mut commands_in, &mut taken_out).await;
@@ -852,7 +889,7 @@ fn in_a_meeting_junior_sleeps_and_postpones_due_reminders() {
     // Junior waits for the end of the meeting with a tokio timer.
     let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
     runtime.block_on(veecle_os_test::execute! {
-        store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda],
+        store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda, Remembered, RememberedTaken, Memory],
 
         actors: [
             JuniorActor<MockClient>: mock,
@@ -870,6 +907,9 @@ fn in_a_meeting_junior_sleeps_and_postpones_due_reminders() {
             mut changes_in: Reader<'a, ReminderChange>,
             mut availability_in: Reader<'a, Availability>,
             mut agenda_out: Writer<'a, Agenda>,
+            mut _remembered: Reader<'a, Remembered>,
+            mut _remembered_taken: Writer<'a, RememberedTaken>,
+            mut _memory: Writer<'a, Memory>,
         | {
             // A meeting is going on: Junior falls asleep at once, and the others are told.
             let daily = meeting_now();
@@ -913,7 +953,7 @@ fn junior_announces_a_coming_event() {
     // Junior waits for the alert with a tokio timer.
     let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
     runtime.block_on(veecle_os_test::execute! {
-        store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda],
+        store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda, Remembered, RememberedTaken, Memory],
 
         actors: [
             JuniorActor<MockClient>: mock,
@@ -931,6 +971,9 @@ fn junior_announces_a_coming_event() {
             mut _changes: Reader<'a, ReminderChange>,
             mut _availability: Reader<'a, Availability>,
             mut agenda_out: Writer<'a, Agenda>,
+            mut _remembered: Reader<'a, Remembered>,
+            mut _remembered_taken: Writer<'a, RememberedTaken>,
+            mut _memory: Writer<'a, Memory>,
         | {
             // Announced 5 minutes before: in a second.
             let start = chrono::Local::now() + chrono::TimeDelta::minutes(5) + chrono::TimeDelta::seconds(1);
@@ -951,4 +994,57 @@ fn junior_announces_a_coming_event() {
     let calls = calls.lock().unwrap();
     assert_eq!(calls.remind_notes.len(), 1);
     assert!(calls.remind_notes[0].contains("- Dentista at"), "{}", calls.remind_notes[0]);
+}
+
+#[test]
+fn the_notes_bring_back_the_session_and_keep_every_turn() {
+    let calls = Arc::new(Mutex::new(Calls::default()));
+    let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false, mem0_hangs_after: None };
+    let dir = std::env::temp_dir().join(format!("junior-actor-notes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let notes = Notes::new(&dir);
+    // Before the restart: a turn 10 minutes ago, and one 40 days ago.
+    let now = chrono::Local::now();
+    let before = |minutes, n: u32| junior_core::Note {
+        at: now - chrono::TimeDelta::minutes(minutes),
+        user: Some(format!("user {n}")),
+        junior: Some(format!("junior {n}")),
+    };
+    notes.append(&before(40 * 24 * 60, 0)).unwrap();
+    notes.append(&before(10, 9)).unwrap();
+
+    veecle_os_test::block_on_future(veecle_os_test::execute! {
+        store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda, Remembered, RememberedTaken, Memory],
+
+        actors: [
+            MemoryActor: notes.clone(),
+            JuniorActor<MockClient>: mock,
+        ],
+
+        validation: async |
+            mut audio_out: Writer<'a, AudioChunk>,
+            mut commands_in: Reader<'a, BodyCommands>,
+            mut taken_out: Writer<'a, BodyTaken>,
+            mut _thinking: Reader<'a, Thinking>,
+            mut _sleeping: Reader<'a, Sleeping>,
+            mut _initiative: Writer<'a, Initiative>,
+            mut _reminders: Writer<'a, Reminders>,
+            mut _due: Writer<'a, ReminderDue>,
+            mut _changes: Reader<'a, ReminderChange>,
+            mut _availability: Reader<'a, Availability>,
+            mut _agenda: Writer<'a, Agenda>,
+        | {
+            // A third turn makes sure the first two were written.
+            for seq in 1..=3 {
+                audio_out.write(chunk(seq)).await;
+                take(&mut commands_in, &mut taken_out).await;
+            }
+        },
+    });
+
+    // The turn from before the restart is back in the session; the old day is gone.
+    assert_eq!(calls.lock().unwrap().asks[0].0, [turn(9)]);
+    let kept: Vec<Turn> = notes.since(None).iter().map(|n| n.turn()).collect();
+    assert_eq!(kept[..3], [turn(9), turn(1), turn(2)]);
+    let _ = std::fs::remove_dir_all(dir);
 }

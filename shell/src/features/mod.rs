@@ -7,5 +7,6 @@ pub mod face;
 pub mod hearing;
 pub mod initiative;
 pub mod junior;
+pub mod memory;
 pub mod reminders;
 pub mod whisper;

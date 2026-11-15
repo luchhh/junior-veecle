@@ -116,7 +116,7 @@ The decisions depend on things Junior keeps between turns, so `Junior` is a stru
 
 After each turn, the shell publishes what others need to see: `Sleeping` for the face, and `Availability` for the initiative actor.
 
-Anything that must survive a restart is saved by the actor that owns it, not only kept in `Junior`. For example, the reminders live in the reminder actor's file; `Junior` only sees the open list.
+Anything that must survive a restart is saved by the actor that owns it, not only kept in `Junior`. For example, the reminders live in the reminder actor's file; `Junior` only sees the open list. The session is the same: every turn goes to the memory actor as a rough note (`Junior::take_notes`), and after a restart the last hour comes back from the notes (`Junior::restore_session`).
 
 ---
 
@@ -244,12 +244,13 @@ core/                    junior-core: the rules. No veecle-os, no tokio
   event.rs               Event, who may do what, what happens when Junior can't talk
   plan.rs                Reply, Intent, Plan, BodyCommand
   availability.rs        Availability, Speech
-  reminders.rs, camera.rs, session.rs, quiet.rs, wake.rs, time.rs
+  reminders.rs, camera.rs, session.rs, memory.rs, quiet.rs, wake.rs, time.rs
 shell/                   junior-veecle: the actors and the I/O
   src/features/          one folder per feature: its actors, its slots, its other files
     junior/              the junior actor; Availability, Sleeping, Thinking
     reminders/           the reminder actor and its file; ReminderChange, Reminders, ReminderDue
     initiative/          the initiative actor; Initiative
+    memory/              the memory actor and the rough notes; Remembered, RememberedTaken, Memory
     body/                the executor; BodyCommands, BodyTaken, EmotionCue
     hearing/             the mic; AudioChunk, VoiceActivity, CaptureState
     face/                the LED face

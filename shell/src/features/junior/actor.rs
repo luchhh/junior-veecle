@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local};
 use junior_core::{
-    Ask, BodyCommand, Event, Junior, Now, Plan, Prompt, Remember, Reply, ReminderChange as Change,
+    Ask, BodyCommand, Event, Junior, Note, Now, Plan, Prompt, Remember, Reply, ReminderChange as Change,
     Step, Then,
 };
 use veecle_os::runtime::{Reader, Writer};
@@ -41,6 +41,7 @@ use crate::features::initiative::Initiative;
 use super::{Availability, Sleeping, Thinking};
 use crate::features::reminders::{ReminderChange, ReminderDue, Reminders};
 use crate::features::calendar::Agenda;
+use crate::features::memory::{Memory, Remembered, RememberedTaken};
 
 /// Long-term memories put in the prompt each turn, newest first.
 const MAX_MEMORIES: usize = 100;
@@ -63,6 +64,9 @@ pub async fn junior_actor<
     reminder_change_out: Writer<'_, ReminderChange>,
     availability_out: Writer<'_, Availability>,
     agenda_in: Reader<'_, Agenda>,
+    remembered_out: Writer<'_, Remembered>,
+    remembered_taken_in: Reader<'_, RememberedTaken>,
+    memory_in: Reader<'_, Memory>,
 ) -> std::convert::Infallible {
     let mut junior = Junior::default();
     let mut shell = Shell {
@@ -79,6 +83,11 @@ pub async fn junior_actor<
         reminder_change_out,
         change_seq: 0,
         agenda_in,
+        remembered_out,
+        remembered_taken_in,
+        notes: Outbox::default(),
+        memory_in,
+        restored: false,
     };
 
     loop {
@@ -106,6 +115,10 @@ pub async fn junior_actor<
             biased;
             _ = shell.body_taken_in.wait_for_update() => {
                 shell.send().await;
+                continue;
+            }
+            _ = shell.remembered_taken_in.wait_for_update() => {
+                shell.send_notes().await;
                 continue;
             }
             agenda = shell.agenda_in.wait_for_update() => {
@@ -171,12 +184,20 @@ struct Shell<'a, C> {
     reminder_change_out: Writer<'a, ReminderChange>,
     change_seq: u64,
     agenda_in: Reader<'a, Agenda>,
+    remembered_out: Writer<'a, Remembered>,
+    /// What the memory actor took, read by `send_notes`.
+    remembered_taken_in: Reader<'a, RememberedTaken>,
+    notes: Outbox<Vec<Note>>,
+    memory_in: Reader<'a, Memory>,
+    /// Whether the session was brought back from the notes, once after startup.
+    restored: bool,
 }
 
 impl<C: AudioPrompt + AudioToText + MemoryClient + LocalListener + Camera> Shell<'_, C> {
     /// Runs the turn an event starts, and the turns that follow from it (a look, a wake-up
     /// check), until there is nothing left to do.
     async fn run(&mut self, junior: &mut Junior, mut event: Event, mut payload: Payload, memories: &[String]) {
+        self.restore(junior);
         loop {
             let reminders = self.reminders_in.read(|r: Option<&Reminders>| r.map(|r| r.list.clone()));
             junior.set_open_reminders(reminders.unwrap_or_default());
@@ -205,6 +226,11 @@ impl<C: AudioPrompt + AudioToText + MemoryClient + LocalListener + Camera> Shell
             if junior.availability() != self.availability {
                 self.availability = junior.availability();
                 self.availability_out.write(Availability(self.availability)).await;
+            }
+            let notes = junior.take_notes();
+            if !notes.is_empty() {
+                self.notes.push(notes);
+                self.send_notes().await;
             }
 
             let Some(next) = next else { return };
@@ -372,6 +398,32 @@ impl<C: AudioPrompt + AudioToText + MemoryClient + LocalListener + Camera> Shell
         self.outbox.taken(taken);
         if let Some((seq, commands)) = self.outbox.to_write() {
             self.commands_out.write(BodyCommands { commands, seq }).await;
+        }
+    }
+
+    /// Brings back the last hour of conversation after a restart, once the memory actor
+    /// published it (at startup, so usually before the first turn; if a turn came first, the
+    /// session still puts the restored turns before it).
+    fn restore(&mut self, junior: &mut Junior) {
+        if self.restored {
+            return;
+        }
+        let Some(session) = self.memory_in.read(|m: Option<&Memory>| m.map(|m| m.session.clone())) else {
+            return;
+        };
+        self.restored = true;
+        if !session.is_empty() {
+            println!("[Junior] session restored: {} turns", session.len());
+            junior.restore_session(&session, now());
+        }
+    }
+
+    /// Writes the next waiting notes, if the memory actor took the previous ones.
+    async fn send_notes(&mut self) {
+        let taken = self.remembered_taken_in.read(|t: Option<&RememberedTaken>| t.map_or(0, |t| t.seq));
+        self.notes.taken(taken);
+        if let Some((seq, notes)) = self.notes.to_write() {
+            self.remembered_out.write(Remembered { notes, seq }).await;
         }
     }
 

@@ -21,6 +21,7 @@ use crate::availability::{Availability, Speech};
 use crate::calendar::{self, CalendarEvent};
 use crate::camera::{self, CameraPermission};
 use crate::event::Event;
+use crate::memory::Note;
 use crate::plan::{BodyCommand, Intent, Plan, Remember, Reply, Then};
 use crate::quiet::Quiet;
 use crate::reminders::{self, NewReminder, Reminder, ReminderChange};
@@ -109,6 +110,8 @@ pub struct Junior {
     turn: Option<Event>,
     /// What Junior said in a voice turn, until the transcript of the user completes it.
     said: Option<String>,
+    /// The turns kept in the session since the shell last took them, for the rough notes.
+    notes: Vec<Note>,
 }
 
 impl Junior {
@@ -412,8 +415,24 @@ impl Junior {
         if turn.user.is_none() && turn.junior.is_none() {
             return None;
         }
-        self.session.push(now.instant, turn.clone());
+        self.keep(turn.clone(), now);
         Some(turn)
+    }
+
+    /// The turns kept since the last call, for the rough notes.
+    pub fn take_notes(&mut self) -> Vec<Note> {
+        std::mem::take(&mut self.notes)
+    }
+
+    /// Brings back the session after a restart, from the rough notes. Older turns than the
+    /// session's window are left out by the session itself.
+    pub fn restore_session(&mut self, notes: &[Note], now: Now) {
+        for note in notes {
+            let Ok(age) = (now.local - note.at).to_std() else { continue };
+            if let Some(at) = now.instant.checked_sub(age) {
+                self.session.push(at, note.turn());
+            }
+        }
     }
 
     /// A meeting started: Junior sleeps through it, so nothing it hears goes to the cloud.
@@ -471,9 +490,15 @@ impl Junior {
     fn remember_junior(&mut self, mut plan: Plan, now: Now) -> Plan {
         plan.remember = Remember::SessionOnly;
         if let Some(junior) = plan.said() {
-            self.session.push(now.instant, Turn { user: None, junior: Some(junior) });
+            self.keep(Turn { user: None, junior: Some(junior) }, now);
         }
         plan
+    }
+
+    /// Keeps a turn in the session, and for the rough notes.
+    fn keep(&mut self, turn: Turn, now: Now) {
+        self.notes.push(Note::new(now.local, turn.clone()));
+        self.session.push(now.instant, turn);
     }
 }
 

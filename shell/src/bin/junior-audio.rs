@@ -11,9 +11,10 @@
 ///   ReminderChange → [reminder_actor] → Reminders, ReminderDue → [junior_actor]
 ///   [junior_actor] → Availability → [initiative_actor]
 ///   [calendar_actor] → Agenda → [junior_actor]
+///   [junior_actor] → Remembered → [memory_actor] → RememberedTaken, Memory → [junior_actor]
 use junior_veecle::features::{
     body::CommandExecutorActor, calendar::CalendarActor, face::DisplayActor, hearing::AudioCaptureActor,
-    initiative::InitiativeActor, junior::JuniorActor, reminders::ReminderActor,
+    initiative::InitiativeActor, junior::JuniorActor, memory::{MemoryActor, Notes}, reminders::ReminderActor,
 };
 use junior_veecle::clients::{LocalListenerClient, Mem0Client, MemoryAwareClient, OpenAiClient};
 use junior_veecle::osal::camera::V4l2Camera;
@@ -39,6 +40,9 @@ async fn main() {
             junior_veecle::features::reminders::ReminderDue,
             junior_veecle::features::junior::Availability,
             junior_veecle::features::calendar::Agenda,
+            junior_veecle::features::memory::Remembered,
+            junior_veecle::features::memory::RememberedTaken,
+            junior_veecle::features::memory::Memory,
         ],
 
         actors: [
@@ -54,6 +58,7 @@ async fn main() {
             InitiativeActor,
             ReminderActor,
             CalendarActor,
+            MemoryActor: Notes::from_env(),
         ],
     }
     .await;

@@ -19,6 +19,18 @@ fn session_keeps_only_the_last_hour() {
 }
 
 #[test]
+fn a_turn_from_before_goes_before_the_newer_ones() {
+    let start = Instant::now();
+    let mut session = Session::default();
+    session.push(start + Duration::from_secs(50 * 60), turn(2));
+    // Restored after a restart, but older.
+    session.push(start, turn(1));
+
+    assert_eq!(session.recent(start + Duration::from_secs(59 * 60)), vec![turn(1), turn(2)]);
+    assert_eq!(session.recent(start + SESSION_WINDOW), vec![turn(2)]);
+}
+
+#[test]
 fn session_is_capped() {
     let now = Instant::now();
     let mut session = Session::default();
