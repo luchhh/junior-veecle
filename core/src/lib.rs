@@ -13,6 +13,7 @@ pub mod plan;
 pub mod quiet;
 pub mod reminders;
 pub mod session;
+pub mod tidy;
 pub mod time;
 pub mod wake;
 
@@ -20,8 +21,8 @@ pub use availability::{Availability, Speech};
 pub use calendar::{CalendarEvent, PartStat};
 pub use event::Event;
 pub use junior::{Ask, Junior, Prompt, Step};
-pub use memory::Note;
-pub use plan::{BodyCommand, Intent, Move, Plan, Remember, Reply, Sound, Then};
+pub use memory::{Lists, Note};
+pub use plan::{BodyCommand, Intent, Move, Plan, Reply, Sound, Then};
 pub use reminders::{NewReminder, Reminder, ReminderChange};
 pub use session::Turn;
 pub use time::Now;

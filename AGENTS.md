@@ -14,7 +14,7 @@ Merging to `main` triggers the production deploy automatically via GitHub Action
 
 ## Architecture
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the code is split: the rules in `core/` (`junior-core`), the actors and I/O in `shell/` (`junior-veecle`), by feature.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the code is split: the rules in `core/` (`junior-core`), the actors and I/O in `shell/` (`junior-veecle`), by feature. Include only architecture information related, avoid including product information as much as possible.
 
 ## Private prompt
 

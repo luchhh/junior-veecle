@@ -71,3 +71,37 @@ fn old_days_are_deleted() {
     assert!(dir.join("other.txt").exists());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+use junior_core::memory::{Current, DiaryLine, Lists};
+use junior_veecle::features::memory::MemoryFiles;
+
+#[test]
+fn the_lists_are_saved_with_a_history_and_a_broken_file_is_kept_aside() {
+    let dir = dir("lists");
+    let files = MemoryFiles::new(&dir);
+    assert_eq!(files.load(), Lists::default());
+    assert_eq!(files.tidied_until(), None);
+
+    let first = Lists { facts: vec!["Marta tiene 35 años.".into()], these_days: vec![] };
+    let second = Lists {
+        facts: vec!["Marta tiene 36 años.".into()],
+        these_days: vec![Current { what: "12 nov: cumpleaños.".into(), until: now().date_naive() }],
+    };
+    let diary = [DiaryLine { date: now().date_naive(), what: "Marta celebró su cumpleaños.".into() }];
+    files.save(&Lists::default(), &first, &[], now()).unwrap();
+    files.save(&first, &second, &diary, now()).unwrap();
+    files.set_tidied_until(now()).unwrap();
+
+    assert_eq!(files.load(), second);
+    assert_eq!(files.tidied_until(), Some(now()));
+    // Each version before a change, and the diary lines, are in the history.
+    let history = std::fs::read_to_string(dir.join("memory-history.jsonl")).unwrap();
+    assert_eq!(history.lines().count(), 2);
+    assert!(history.lines().nth(1).unwrap().contains("Marta tiene 35 años."), "{history}");
+    assert!(history.contains("Marta celebró su cumpleaños."), "{history}");
+
+    std::fs::write(dir.join("facts.json"), "[ not json").unwrap();
+    assert_eq!(files.load().facts, Vec::<String>::new());
+    assert!(dir.join("facts.json.broken").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -19,6 +19,7 @@ The core is a separate crate, so the compiler checks the rule: the core can't us
   reminder actor ──────▶ │  junior actor  │ ──▶ ReminderChange ──▶ reminder actor
   initiative actor ────▶ │                │ ──▶ Availability ──▶ initiative actor
                          │                │ ──▶ Sleeping, Thinking ──▶ display actor
+  memory actor ────────▶ │                │ ──▶ Remembered ──▶ memory actor
                          └───────┬────────┘
                                  │ plain Rust calls and types
                  ────────────────┼───────────────────────────────────────────────────────────────
@@ -71,14 +72,12 @@ enum Step {
 
 | Event | Junior | Step |
 |---|---|---|
-| `UserSpoke` | awake | `AskModel`: the audio, the session, the time and the open reminders |
+| `UserSpoke` | awake | `AskModel`: the audio, the session, what Junior remembers, the time and the open reminders |
 | `UserSpoke`, less than 250 ms of speech | awake | `Nothing`: it is noise |
 | `UserSpoke` | asleep | `CheckWakePhrase` |
 | `NobodyTalked` | 2 initiatives in a row unanswered | `Nothing` |
 | `ReminderDue` | free | `AskModel`, so it says the reminder in its own words |
 | `ReminderDue` | quiet or asleep | `Say` "Recordatorio: llamar a mamá." |
-
-The shell adds the long-term memories to the prompt, because fetching them is I/O.
 
 ### `finish_turn`: what does the model get?
 
@@ -86,7 +85,7 @@ The model only asks. `finish_turn` applies the rules to its `Reply` and returns 
 
 | Event | The model asked for | Plan |
 |---|---|---|
-| `UserSpoke` | emotion happy, say "vale", remind "llamar a mamá" at 15:00 | body: emotion, say "vale" · reminders: add one · remember: session only (reminders stay out of mem0) |
+| `UserSpoke` | emotion happy, say "vale", remind "llamar a mamá" at 15:00 | body: emotion, say "vale" · reminders: add one |
 | `UserSpoke` | allow camera 10 min, say "te veo" | body: notice "Cámara encendida, 10 minutos.", say "te veo" |
 | `UserSpoke`, quiet | be quiet 0, say "¡Gracias!" | the quiet ends first, so "¡Gracias!" is said |
 | `UserSpoke`, camera on | say "buenas noches", sleep | body: say, notice "Cámara apagada." · then: sleep |
@@ -117,6 +116,8 @@ The decisions depend on things Junior keeps between turns, so `Junior` is a stru
 After each turn, the shell publishes what others need to see: `Sleeping` for the face, and `Availability` for the initiative actor.
 
 Anything that must survive a restart is saved by the actor that owns it, not only kept in `Junior`. For example, the reminders live in the reminder actor's file; `Junior` only sees the open list. The session is the same: every turn goes to the memory actor as a rough note (`Junior::take_notes`), and after a restart the last hour comes back from the notes (`Junior::restore_session`).
+
+The memory actor also owns what Junior remembers of the user. The core decides when to tidy the notes up (`memory::TidySchedule`) and checks the model's answer (`tidy::check`). The actor reads and writes the files, calls the model, and publishes the lists as `Memory`.
 
 ---
 
@@ -175,7 +176,6 @@ enum Speech { Free, SystemVoice, Brief }
 struct Plan {
     body: Vec<BodyCommand>,     // to the executor, in order
     reminders: ReminderChange,  // to the reminder actor
-    remember: Remember,         // LongTerm | SessionOnly | Nothing
     then: Then,                 // Nothing | Look | Sleep
 }
 ```
@@ -186,9 +186,9 @@ The fields are grouped by who carries them out:
 - The rest goes to other places, so it gets its own fields. The executor never sees a `Sleep` or a `Remind` it must ignore.
 - `then` is one enum, not two flags: "look and sleep" can't be written.
 
-The shell always carries out a plan in this order: the body, the reminders, the memory, then `then`.
+The shell always carries out a plan in this order: the body, the reminders, then `then`.
 
-The transcript of the user arrives after the plan, so it never delays the reply. The shell gives it to `junior.add_transcript(text)`, which completes the turn in the session; if `remember` is `LongTerm`, the shell also sends the turn to mem0.
+The transcript of the user arrives after the plan, so it never delays the reply. The shell gives it to `junior.add_transcript(text)`, which completes the turn in the session.
 
 ---
 
@@ -209,7 +209,7 @@ veecle-os slots have rules that shape the shell:
 
 ## Interfaces
 
-- The clients are behind traits, so the actors are tested with mocks: the model (`AudioPrompt`), mem0 (`MemoryClient`), the local listener and the camera.
+- The clients are behind traits, so the actors are tested with mocks: the model (`AudioPrompt`), the tidy-up model (`Tidier`), mem0 (`MemoryClient`), the local listener and the camera.
 - The hardware is behind the OSAL traits: the speaker, the GPIO, the camera.
 
 The core needs none of them, because it does no I/O.
@@ -244,13 +244,14 @@ core/                    junior-core: the rules. No veecle-os, no tokio
   event.rs               Event, who may do what, what happens when Junior can't talk
   plan.rs                Reply, Intent, Plan, BodyCommand
   availability.rs        Availability, Speech
-  reminders.rs, camera.rs, session.rs, memory.rs, quiet.rs, wake.rs, time.rs
+  memory.rs, tidy.rs      what Junior remembers, and the tidy-up
+  reminders.rs, camera.rs, session.rs, quiet.rs, wake.rs, time.rs
 shell/                   junior-veecle: the actors and the I/O
   src/features/          one folder per feature: its actors, its slots, its other files
     junior/              the junior actor; Availability, Sleeping, Thinking
     reminders/           the reminder actor and its file; ReminderChange, Reminders, ReminderDue
     initiative/          the initiative actor; Initiative
-    memory/              the memory actor and the rough notes; Remembered, RememberedTaken, Memory
+    memory/              the memory actor, the notes and the lists; Remembered, RememberedTaken, Memory
     body/                the executor; BodyCommands, BodyTaken, EmotionCue
     hearing/             the mic; AudioChunk, VoiceActivity, CaptureState
     face/                the LED face
@@ -258,7 +259,7 @@ shell/                   junior-veecle: the actors and the I/O
   src/clients/           shared: OpenAI, mem0, the local listener, the camera trait
   src/osal/              shared: hardware
   src/outbox.rs          shared: the writer's side of an event slot
-  src/bin/               junior-audio, junior-whisper
+  src/bin/               junior-audio, junior-whisper, junior-calendar, junior-memory
 ```
 
 The folders in `shell/src/features/` are features; everything next to them is shared. A slot lives in the feature it is about, even when another feature writes it (e.g. the junior actor writes `ReminderChange`). The core is split by feature too, with one file each, plus the files of the turn that all features share (`junior.rs`, `event.rs`, `plan.rs`, `availability.rs`).

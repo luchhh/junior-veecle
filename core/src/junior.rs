@@ -21,8 +21,8 @@ use crate::availability::{Availability, Speech};
 use crate::calendar::{self, CalendarEvent};
 use crate::camera::{self, CameraPermission};
 use crate::event::Event;
-use crate::memory::Note;
-use crate::plan::{BodyCommand, Intent, Plan, Remember, Reply, Then};
+use crate::memory::{self, Lists, Note};
+use crate::plan::{BodyCommand, Intent, Plan, Reply, Then};
 use crate::quiet::Quiet;
 use crate::reminders::{self, NewReminder, Reminder, ReminderChange};
 use crate::session::{Session, Turn};
@@ -38,7 +38,7 @@ pub const MAX_UNANSWERED_INITIATIVES: u32 = 2;
 /// What to do with an event, decided before the model is asked.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Step {
-    /// Ask the model. The shell adds the long-term memories, because fetching them is I/O.
+    /// Ask the model.
     AskModel(Prompt),
     /// A fixed sentence (or a face), maybe with a change to the reminders; the model is not
     /// asked.
@@ -49,11 +49,14 @@ pub enum Step {
     Nothing,
 }
 
-/// What the model gets: the request, the session and the "Now" part of the system prompt.
+/// What the model gets: the request, the session, and the parts of the system prompt that
+/// change: what Junior remembers, and "Now".
 #[derive(Debug, Clone, PartialEq)]
 pub struct Prompt {
     pub ask: Ask,
     pub history: Vec<Turn>,
+    /// "Quién soy" and "estos días" (see [crate::memory]); empty if there is nothing.
+    pub memory: String,
     /// What the model needs to know about right now: the time, the open reminders and the
     /// calendar.
     pub context: String,
@@ -99,6 +102,8 @@ pub struct Junior {
     camera: CameraPermission,
     /// The open reminders, for the prompt.
     reminders: Vec<Reminder>,
+    /// What Junior remembers of the user, for the prompt.
+    memory: Lists,
     /// The events of the coming days, or None without calendars.
     agenda: Option<Vec<CalendarEvent>>,
     /// The alerts up to then were announced (or dropped); set with the first agenda, so
@@ -127,6 +132,11 @@ impl Junior {
     /// When the camera turns off by itself, if it is on.
     pub fn camera_until(&self) -> Option<Instant> {
         self.camera.until()
+    }
+
+    /// "Quién soy" and "estos días", as the memory actor published them.
+    pub fn set_memory(&mut self, lists: Lists) {
+        self.memory = lists;
     }
 
     /// The open reminders, as the reminder actor published them.
@@ -280,6 +290,7 @@ impl Junior {
         Step::AskModel(Prompt {
             ask,
             history: self.session.recent(now.instant),
+            memory: memory::context(&self.memory, now.local.date_naive()),
             context: self.context(now),
         })
     }
@@ -386,15 +397,11 @@ impl Junior {
         }
 
         if from_user {
-            // Reminders live in their own list; in mem0 they would never expire and look
-            // like open reminders long after they were said or cancelled.
-            plan.remember =
-                if plan.reminders.is_empty() { Remember::LongTerm } else { Remember::SessionOnly };
             // The transcript completes the turn (see `add_transcript`).
             self.said = plan.said();
             plan
         } else {
-            // The other turns have nothing from the user: the session only.
+            // The other turns have nothing from the user to wait for.
             self.remember_junior(plan, now)
         }
     }
@@ -409,7 +416,7 @@ impl Junior {
     }
 
     /// The transcript of the user's audio, which arrives after the plan so it never delays
-    /// the reply. Completes the turn in the session and returns it, for long-term memory.
+    /// the reply. Completes the turn in the session and returns it.
     pub fn add_transcript(&mut self, user: Option<String>, now: Now) -> Option<Turn> {
         let turn = Turn { user, junior: self.said.take() };
         if turn.user.is_none() && turn.junior.is_none() {
@@ -487,8 +494,7 @@ impl Junior {
     }
 
     /// Keeps what Junior said in a turn without the user in the session.
-    fn remember_junior(&mut self, mut plan: Plan, now: Now) -> Plan {
-        plan.remember = Remember::SessionOnly;
+    fn remember_junior(&mut self, plan: Plan, now: Now) -> Plan {
         if let Some(junior) = plan.said() {
             self.keep(Turn { user: None, junior: Some(junior) }, now);
         }

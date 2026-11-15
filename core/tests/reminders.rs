@@ -3,7 +3,7 @@ mod common;
 use chrono::TimeDelta;
 use common::{at, reply, say, spoke, t0, turn};
 use junior_core::reminders::{self, MAX_IN_PROMPT, NOT_SAVED, due_note, fixed_sentence, parse_at};
-use junior_core::{Ask, BodyCommand, Event, Intent, Junior, Remember, Reminder, Step};
+use junior_core::{Ask, BodyCommand, Event, Intent, Junior, Reminder, Step};
 
 fn now() -> chrono::DateTime<chrono::Local> {
     t0().local
@@ -34,8 +34,6 @@ fn only_a_voice_turn_changes_reminders() {
     assert_eq!(plan.reminders.cancel, [3]);
     assert_eq!(plan.reminders.add.len(), 1);
     assert_eq!((plan.reminders.add[0].what.as_str(), plan.reminders.add[0].at), ("la ropa", at("2026-11-12 20:51")));
-    // A turn that changes reminders stays out of long-term memory.
-    assert_eq!(plan.remember, Remember::SessionOnly);
 
     for event in [Event::NobodyTalked { minutes: 25 }, Event::PhotoTaken] {
         let plan = turn(&mut Junior::default(), event, asked(), t0());
@@ -99,7 +97,6 @@ fn a_due_reminder_is_a_fixed_sentence_if_the_model_says_nothing_or_fails() {
 
     let plan = turn(&mut junior, due(), reply([say("¡Oye, la ropa!")]), t0());
     assert_eq!(plan.body, [BodyCommand::Say("¡Oye, la ropa!".into())]);
-    assert_eq!(plan.remember, Remember::SessionOnly);
 
     let only_an_emotion = reply([Intent::Emotion(junior_protocol::Emotion::Happy)]);
     let plan = turn(&mut junior, due(), only_an_emotion, t0());

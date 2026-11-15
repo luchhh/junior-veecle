@@ -1,27 +1,43 @@
 use junior_core::{Reply, Turn};
 
-use super::{AudioPrompt, AudioToText, ClientError, TextPrompt, encode_wav, turn_messages};
+use super::{AudioPrompt, AudioToText, ClientError, TextPrompt, Tidier, encode_wav, turn_messages};
 
 const SYSTEM_PROMPT: &str =
     include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../prompts/system.md"));
 
-/// The public prompt plus, if it exists, a file with Junior's character and the people it
-/// lives with (see `prompts/README.md`). The file stays on the robot and never goes into this
-/// (public) repo. Its path is `JUNIOR_ABOUT`, by default `~/.junior/about.md`.
+/// The public prompt plus, if it exists, the private one (see [about]).
 pub fn system_prompt() -> String {
+    match about() {
+        Some(about) => format!("{}\n\n{about}", SYSTEM_PROMPT.trim_end()),
+        None => SYSTEM_PROMPT.to_string(),
+    }
+}
+
+/// The file with Junior's character and the people it lives with (see `prompts/README.md`).
+/// The file stays on the robot and never goes into this (public) repo. Its path is
+/// `JUNIOR_ABOUT`, by default `~/.junior/about.md`.
+pub fn about() -> Option<String> {
     let path = std::env::var("JUNIOR_ABOUT")
         .unwrap_or_else(|_| format!("{}/.junior/about.md", std::env::var("HOME").unwrap_or_default()));
     match std::fs::read_to_string(&path) {
         Ok(about) => {
             println!("[OpenAI] private prompt loaded from {path} ({} chars)", about.len());
-            format!("{}\n\n{}", SYSTEM_PROMPT.trim_end(), about.trim())
+            Some(about.trim().to_string())
         }
         Err(e) => {
             println!("[OpenAI] no private prompt at {path}: {e}");
-            SYSTEM_PROMPT.to_string()
+            None
         }
     }
 }
+
+/// The tidy-up model, unless `JUNIOR_TIDY_MODEL` says another. A few calls a day: the
+/// judgement matters more than the price (see `junior_core::tidy`). Compared on the 143 mem0
+/// memories (Nov 2026): gpt-6-luna lost too much, gpt-6.1-sol was as good at twice the
+/// price, and with "low" effort terra dropped one of the most important facts.
+const TIDY_MODEL: &str = "gpt-6.1-terra";
+/// Its reasoning effort, unless `JUNIOR_TIDY_EFFORT` says another.
+const TIDY_EFFORT: &str = "medium";
 
 /// The only tool, and the model is forced to call it: with free tool calls gpt-audio often
 /// stopped after the first one (e.g. an emotion without the speech). Strict mode makes every
@@ -105,19 +121,11 @@ impl OpenAiClient {
         }
     }
 
-    /// The system prompt with the memories and the context, then the session so far.
-    fn conversation(
-        &self,
-        history: &[Turn],
-        memories: &[String],
-        context: &str,
-    ) -> Vec<serde_json::Value> {
+    /// The system prompt with the memory and the context, then the session so far.
+    fn conversation(&self, history: &[Turn], memory: &str, context: &str) -> Vec<serde_json::Value> {
         let mut system_content = self.system_prompt.clone();
-        if !memories.is_empty() {
-            system_content.push_str(&format!(
-                "\n\n## What you remember (oldest first; a later fact overrides an earlier one):\n{}",
-                memories.join("\n")
-            ));
+        if !memory.is_empty() {
+            system_content.push_str(&format!("\n\n## What you remember of the user\n{memory}"));
         }
         system_content.push_str(&format!("\n\n## Now\n{context}"));
 
@@ -167,7 +175,7 @@ impl AudioPrompt for OpenAiClient {
         samples: &[f32],
         sample_rate: u32,
         history: &[Turn],
-        memories: &[String],
+        memory: &str,
         context: &str,
     ) -> Result<Reply, ClientError> {
         use base64::Engine as _;
@@ -176,7 +184,7 @@ impl AudioPrompt for OpenAiClient {
             base64::engine::general_purpose::STANDARD.encode(encode_wav(samples, sample_rate));
 
 
-        let mut messages = self.conversation(history, memories, context);
+        let mut messages = self.conversation(history, memory, context);
 
         messages.push(serde_json::json!({
             "role": "user",
@@ -199,10 +207,10 @@ impl AudioPrompt for OpenAiClient {
         &self,
         idle_minutes: u64,
         history: &[Turn],
-        memories: &[String],
+        memory: &str,
         context: &str,
     ) -> Result<Reply, ClientError> {
-        let mut messages = self.conversation(history, memories, context);
+        let mut messages = self.conversation(history, memory, context);
         // A system note, not a user message: nobody said this.
         messages.push(serde_json::json!({
             "role": "system",
@@ -226,13 +234,13 @@ impl AudioPrompt for OpenAiClient {
         &self,
         jpeg: &[u8],
         history: &[Turn],
-        memories: &[String],
+        memory: &str,
         context: &str,
     ) -> Result<Reply, ClientError> {
         use base64::Engine as _;
 
         let image_b64 = base64::engine::general_purpose::STANDARD.encode(jpeg);
-        let mut messages = self.conversation(history, memories, context);
+        let mut messages = self.conversation(history, memory, context);
         messages.push(serde_json::json!({
             "role": "system",
             "content": "You just looked through your camera; the next image is what you see now. \
@@ -261,10 +269,10 @@ impl AudioPrompt for OpenAiClient {
         &self,
         note: &str,
         history: &[Turn],
-        memories: &[String],
+        memory: &str,
         context: &str,
     ) -> Result<Reply, ClientError> {
-        let mut messages = self.conversation(history, memories, context);
+        let mut messages = self.conversation(history, memory, context);
         // A system note, not a user message: nobody said this.
         messages.push(serde_json::json!({ "role": "system", "content": note }));
 
@@ -315,5 +323,67 @@ impl AudioToText for OpenAiClient {
             .await?;
 
         Ok(json["text"].as_str().unwrap_or("").trim().to_string())
+    }
+}
+
+/// The tidy-up, as one request with structured output: it is no `gpt-audio` turn.
+pub struct OpenAiTidier {
+    client: reqwest::Client,
+    api_key: String,
+    model: String,
+    effort: String,
+    /// The tidy-up instructions, and who Junior is and lives with, if the robot knows.
+    instructions: String,
+}
+
+impl OpenAiTidier {
+    pub fn from_env() -> Self {
+        let mut instructions = junior_core::tidy::INSTRUCTIONS.trim_end().to_string();
+        if let Some(about) = about() {
+            instructions.push_str(&format!("\n\n## Who Junior is and who it lives with\n\n{about}"));
+        }
+        Self {
+            client: reqwest::Client::new(),
+            api_key: std::env::var("OPENAI_API_KEY").expect("OPENAI_API_KEY not set"),
+            model: std::env::var("JUNIOR_TIDY_MODEL").unwrap_or_else(|_| TIDY_MODEL.into()),
+            effort: std::env::var("JUNIOR_TIDY_EFFORT").unwrap_or_else(|_| TIDY_EFFORT.into()),
+            instructions,
+        }
+    }
+
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+}
+
+impl Tidier for OpenAiTidier {
+    async fn tidy(&self, input: &str) -> Result<String, ClientError> {
+        let schema: serde_json::Value = serde_json::from_str(junior_core::tidy::SCHEMA)?;
+        let json = self
+            .client
+            .post("https://api.openai.com/v1/chat/completions")
+            .bearer_auth(&self.api_key)
+            .json(&serde_json::json!({
+                "model": self.model,
+                "reasoning_effort": self.effort,
+                "messages": [
+                    { "role": "system", "content": self.instructions },
+                    { "role": "user", "content": input },
+                ],
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": { "name": "memory", "strict": true, "schema": schema },
+                },
+            }))
+            .send()
+            .await?
+            .json::<serde_json::Value>()
+            .await?;
+
+        eprintln!("[Memory] tidy-up usage ({}): {}", self.model, json["usage"]);
+        json["choices"][0]["message"]["content"].as_str().map(str::to_owned).ok_or_else(|| {
+            eprintln!("[Memory] unexpected tidy-up response: {json}");
+            "no content in the tidy-up response".into()
+        })
     }
 }

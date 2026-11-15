@@ -1,6 +1,6 @@
-use junior_core::Turn;
+use chrono::{DateTime, Local, NaiveDateTime};
 
-use super::{ClientError, MemoryClient, turn_messages};
+use super::{ClientError, MemoryClient};
 
 /// mem0 HTTP client — talks to the self-hosted mem0 sidecar on the Pi.
 pub struct Mem0Client {
@@ -21,40 +21,34 @@ impl Mem0Client {
 }
 
 impl MemoryClient for Mem0Client {
-    async fn recent(&self, limit: usize) -> Result<Vec<String>, ClientError> {
+    async fn all(&self) -> Result<Vec<(DateTime<Local>, String)>, ClientError> {
         let resp = self
             .client
             .get(format!("{}/v1/memories/", self.base_url))
             .query(&[("user_id", &self.user_id)])
             .send()
             .await?
+            .error_for_status()?
             .json::<serde_json::Value>()
             .await?;
 
-        // created_at is ISO 8601, so sorting the strings sorts by time.
-        let mut results: Vec<&serde_json::Value> =
-            resp["results"].as_array().map(|a| a.iter().collect()).unwrap_or_default();
-        results.sort_by_key(|r| r["created_at"].as_str().unwrap_or("").to_owned());
-
-        let memories: Vec<String> = results
+        let mut memories: Vec<(DateTime<Local>, String)> = resp["results"]
+            .as_array()
+            .map(|a| a.as_slice())
+            .unwrap_or_default()
             .iter()
-            .filter_map(|r| r["memory"].as_str().map(str::to_owned))
+            .filter_map(|r| Some((created_at(r["created_at"].as_str()?)?, r["memory"].as_str()?.to_owned())))
             .collect();
-        let skip = memories.len().saturating_sub(limit);
-
-        Ok(memories.into_iter().skip(skip).collect())
+        memories.sort_by_key(|(at, _)| *at);
+        Ok(memories)
     }
+}
 
-    async fn add(&self, turn: &Turn) -> Result<(), ClientError> {
-        self.client
-            .post(format!("{}/v1/memories/", self.base_url))
-            .json(&serde_json::json!({
-                "messages": turn_messages(turn),
-                "user_id": self.user_id,
-            }))
-            .send()
-            .await?
-            .error_for_status()?;
-        Ok(())
+/// mem0's `created_at`: ISO 8601, with or without the offset.
+fn created_at(text: &str) -> Option<DateTime<Local>> {
+    if let Ok(at) = DateTime::parse_from_rfc3339(text) {
+        return Some(at.with_timezone(&Local));
     }
+    let naive = NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f").ok()?;
+    Some(naive.and_utc().with_timezone(&Local))
 }

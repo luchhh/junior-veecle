@@ -14,9 +14,9 @@
 ///   [junior_actor] → Remembered → [memory_actor] → RememberedTaken, Memory → [junior_actor]
 use junior_veecle::features::{
     body::CommandExecutorActor, calendar::CalendarActor, face::DisplayActor, hearing::AudioCaptureActor,
-    initiative::InitiativeActor, junior::JuniorActor, memory::{MemoryActor, Notes}, reminders::ReminderActor,
+    initiative::InitiativeActor, junior::JuniorActor, memory::{MemoryActor, MemoryFiles, MemorySetup, Notes}, reminders::ReminderActor,
 };
-use junior_veecle::clients::{LocalListenerClient, Mem0Client, MemoryAwareClient, OpenAiClient};
+use junior_veecle::clients::{JuniorClient, LocalListenerClient, OpenAiClient, OpenAiTidier};
 use junior_veecle::osal::camera::V4l2Camera;
 
 #[veecle_os::osal::std::main(telemetry = false)]
@@ -47,9 +47,8 @@ async fn main() {
 
         actors: [
             AudioCaptureActor,
-            JuniorActor<MemoryAwareClient<OpenAiClient, Mem0Client, LocalListenerClient, V4l2Camera>>: MemoryAwareClient {
+            JuniorActor<JuniorClient<OpenAiClient, LocalListenerClient, V4l2Camera>>: JuniorClient {
                 audio: OpenAiClient::from_env(),
-                memory: Mem0Client::from_env(),
                 local: LocalListenerClient::from_env(),
                 camera: V4l2Camera::from_env(),
             },
@@ -58,7 +57,11 @@ async fn main() {
             InitiativeActor,
             ReminderActor,
             CalendarActor,
-            MemoryActor: Notes::from_env(),
+            MemoryActor<OpenAiTidier>: MemorySetup {
+                notes: Notes::from_env(),
+                files: MemoryFiles::from_env(),
+                tidier: OpenAiTidier::from_env(),
+            },
         ],
     }
     .await;

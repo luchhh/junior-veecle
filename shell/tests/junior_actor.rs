@@ -5,24 +5,21 @@ use junior_core::camera::NO_PERMISSION;
 use junior_core::{BodyCommand, CalendarEvent, Intent, PartStat, Reminder, Reply, Speech, Turn};
 use junior_protocol::Emotion;
 use junior_veecle::features::junior::JuniorActor;
-use junior_veecle::clients::{
-    AudioPrompt, AudioToText, Camera, ClientError, LocalListener, MemoryClient,
-};
+use junior_veecle::clients::{AudioPrompt, AudioToText, Camera, ClientError, LocalListener, Tidier};
 use junior_veecle::features::body::{BodyCommands, BodyTaken};
 use junior_veecle::features::hearing::AudioChunk;
 use junior_veecle::features::initiative::Initiative;
 use junior_veecle::features::junior::{Availability, Sleeping, Thinking};
 use junior_veecle::features::reminders::{ReminderChange, ReminderDue, Reminders};
 use junior_veecle::features::calendar::Agenda;
-use junior_veecle::features::memory::{Memory, MemoryActor, Notes, Remembered, RememberedTaken};
+use junior_veecle::features::memory::{Memory, MemoryActor, MemoryFiles, MemorySetup, Notes, Remembered, RememberedTaken};
 use veecle_os::runtime::{Reader, Writer};
 
 /// What the actor handed to the client, so the test can check it afterwards.
 #[derive(Default)]
 struct Calls {
-    /// (history, memories) for each `ask`.
-    asks: Vec<(Vec<Turn>, Vec<String>)>,
-    added: Vec<Turn>,
+    /// (history, memory) for each `ask`.
+    asks: Vec<(Vec<Turn>, String)>,
     /// Chunk numbers sent to the cloud model, and to the local wake listener.
     asked_chunks: Vec<usize>,
     local_chunks: Vec<usize>,
@@ -36,22 +33,18 @@ struct Calls {
     /// Photos taken, and (photo, what Junior said) for each one kept for audit.
     captures: usize,
     recorded: Vec<(Vec<u8>, Option<String>)>,
-    /// How many times the memories were fetched.
-    recents: usize,
 }
 
 /// A chunk's length stands for its number n: the transcript is "user n" and Junior answers
 /// "junior n", also going to sleep if n is `sleep_on`. Locally, chunk `WAKE_CHUNK` is the
 /// wake-up phrase, and chunk `NOISE_CHUNK` has no speech. Chunk `REMIND_CHUNK` asks for a
 /// reminder two hours from now and cancels #2. Chunk `LOOK_CHUNK` also asks to look, and chunk
-/// `ALLOW_CHUNK` allows the camera for 10 minutes, and chunk `QUIET_CHUNK` asks for 10 minutes of quiet. Every added turn is remembered as a "fact".
-/// With `remind_fails`, the model can't say reminders. With `mem0_hangs_after`, mem0 never
-/// answers once the memories were fetched that many times.
+/// `ALLOW_CHUNK` allows the camera for 10 minutes, and chunk `QUIET_CHUNK` asks for 10 minutes of quiet.
+/// With `remind_fails`, the model can't say reminders.
 struct MockClient {
     calls: Arc<Mutex<Calls>>,
     sleep_on: Option<usize>,
     remind_fails: bool,
-    mem0_hangs_after: Option<usize>,
 }
 
 const WAKE_CHUNK: u64 = 11;
@@ -73,11 +66,11 @@ impl AudioPrompt for MockClient {
         samples: &[f32],
         _sample_rate: u32,
         history: &[Turn],
-        memories: &[String],
+        memory: &str,
         context: &str,
     ) -> impl std::future::Future<Output = Result<Reply, ClientError>> + Send {
         let mut calls = self.calls.lock().unwrap();
-        calls.asks.push((history.to_vec(), memories.to_vec()));
+        calls.asks.push((history.to_vec(), memory.to_owned()));
         calls.contexts.push(context.to_owned());
         calls.asked_chunks.push(samples.len());
         let n = samples.len();
@@ -105,7 +98,7 @@ impl AudioPrompt for MockClient {
         &self,
         idle_minutes: u64,
         history: &[Turn],
-        _memories: &[String],
+        _memory: &str,
         _context: &str,
     ) -> impl std::future::Future<Output = Result<Reply, ClientError>> + Send {
         self.calls.lock().unwrap().initiatives.push((idle_minutes, history.to_vec()));
@@ -121,7 +114,7 @@ impl AudioPrompt for MockClient {
         &self,
         note: &str,
         _history: &[Turn],
-        _memories: &[String],
+        _memory: &str,
         _context: &str,
     ) -> impl std::future::Future<Output = Result<Reply, ClientError>> + Send {
         self.calls.lock().unwrap().remind_notes.push(note.to_owned());
@@ -137,7 +130,7 @@ impl AudioPrompt for MockClient {
         &self,
         jpeg: &[u8],
         _history: &[Turn],
-        _memories: &[String],
+        _memory: &str,
         _context: &str,
     ) -> impl std::future::Future<Output = Result<Reply, ClientError>> + Send {
         // A reaction that also tries to look again, allow the camera and set a reminder:
@@ -201,32 +194,6 @@ impl LocalListener for MockClient {
     }
 }
 
-impl MemoryClient for MockClient {
-    fn recent(
-        &self,
-        _limit: usize,
-    ) -> impl std::future::Future<Output = Result<Vec<String>, ClientError>> + Send {
-        let mut calls = self.calls.lock().unwrap();
-        calls.recents += 1;
-        let hangs = self.mem0_hangs_after.is_some_and(|n| calls.recents > n);
-        let facts = calls.added.iter().filter_map(|t| t.user.clone()).collect();
-        async move {
-            if hangs {
-                std::future::pending::<()>().await;
-            }
-            Ok(facts)
-        }
-    }
-
-    fn add(
-        &self,
-        turn: &Turn,
-    ) -> impl std::future::Future<Output = Result<(), ClientError>> + Send {
-        self.calls.lock().unwrap().added.push(turn.clone());
-        async { Ok(()) }
-    }
-}
-
 fn chunk(seq: u64) -> AudioChunk {
     AudioChunk { samples: vec![0.0; seq as usize], sample_rate: 16_000, seq }
 }
@@ -253,14 +220,18 @@ fn said(sequence: &BodyCommands) -> Vec<&str> {
         .collect()
 }
 
+fn lists() -> junior_core::Lists {
+    junior_core::Lists { facts: vec!["Marta tiene 35 años.".into()], these_days: vec![] }
+}
+
 fn turn(n: u32) -> Turn {
     Turn { user: Some(format!("user {n}")), junior: Some(format!("junior {n}")) }
 }
 
 #[test]
-fn junior_remembers_the_transcript_and_the_reply() {
+fn junior_keeps_the_session_and_reads_what_it_remembers() {
     let calls = Arc::new(Mutex::new(Calls::default()));
-    let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false, mem0_hangs_after: None };
+    let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false };
 
     veecle_os_test::block_on_future(veecle_os_test::execute! {
         store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda, Remembered, RememberedTaken, Memory],
@@ -283,9 +254,9 @@ fn junior_remembers_the_transcript_and_the_reply() {
             mut _agenda: Writer<'a, Agenda>,
             mut _remembered: Reader<'a, Remembered>,
             mut _remembered_taken: Writer<'a, RememberedTaken>,
-            mut _memory: Writer<'a, Memory>,
+            mut memory_out: Writer<'a, Memory>,
         | {
-            // A third turn makes sure the first two were stored: the actor stores a turn before reading the next chunk.
+            memory_out.write(Memory { lists: lists(), session: vec![] }).await;
             for seq in 1..=3 {
                 audio_out.write(chunk(seq)).await;
                 let sequence = take(&mut commands_in, &mut taken_out).await;
@@ -299,17 +270,17 @@ fn junior_remembers_the_transcript_and_the_reply() {
     });
 
     let calls = calls.lock().unwrap();
-    assert_eq!(calls.added[..2], [turn(1), turn(2)]);
-    // The second request carries the first turn, both as conversation history and as a memory.
-    assert_eq!(calls.asks[0], (vec![], vec![]));
-    assert_eq!(calls.asks[1], (vec![turn(1)], vec!["user 1".to_string()]));
+    // Each request has the session so far and what Junior remembers.
+    let memory = "Who they are:\n- Marta tiene 35 años.".to_string();
+    assert_eq!(calls.asks[0], (vec![], memory.clone()));
+    assert_eq!(calls.asks[1], (vec![turn(1)], memory));
     assert_eq!(calls.asks[2].0, vec![turn(1), turn(2)]);
 }
 
 #[test]
 fn asleep_only_listens_locally_until_the_wake_up_phrase() {
     let calls = Arc::new(Mutex::new(Calls::default()));
-    let mock = MockClient { calls: calls.clone(), sleep_on: Some(1), remind_fails: false, mem0_hangs_after: None };
+    let mock = MockClient { calls: calls.clone(), sleep_on: Some(1), remind_fails: false };
 
     veecle_os_test::block_on_future(veecle_os_test::execute! {
         store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda, Remembered, RememberedTaken, Memory],
@@ -358,16 +329,17 @@ fn asleep_only_listens_locally_until_the_wake_up_phrase() {
     });
 
     let calls = calls.lock().unwrap();
-    // The chunk heard while asleep never reached the cloud model or the memory.
+    // The chunk heard while asleep never reached the cloud model or the session (so neither
+    // the notes).
     assert_eq!(calls.asked_chunks, [1, 2]);
     assert_eq!(calls.local_chunks, [WAKE_CHUNK as usize]);
-    assert!(calls.added.iter().all(|t| t.user.as_deref() != Some("user 11")), "{:?}", calls.added);
+    assert_eq!(calls.asks[1].0, [turn(1)]);
 }
 
 #[test]
 fn noise_without_speech_never_reaches_the_model() {
     let calls = Arc::new(Mutex::new(Calls::default()));
-    let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false, mem0_hangs_after: None };
+    let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false };
 
     veecle_os_test::block_on_future(veecle_os_test::execute! {
         store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda, Remembered, RememberedTaken, Memory],
@@ -405,13 +377,13 @@ fn noise_without_speech_never_reaches_the_model() {
     let calls = calls.lock().unwrap();
     assert_eq!(calls.speech_checks, [1, NOISE_CHUNK as usize, 2]);
     assert_eq!(calls.asked_chunks, [1, 2]);
-    assert!(calls.added.iter().all(|t| t.user.as_deref() != Some("user 7")), "{:?}", calls.added);
+    assert_eq!(calls.asks[1].0, [turn(1)]);
 }
 
 #[test]
 fn initiatives_stop_when_nobody_answers_until_someone_talks() {
     let calls = Arc::new(Mutex::new(Calls::default()));
-    let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false, mem0_hangs_after: None };
+    let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false };
 
     veecle_os_test::block_on_future(veecle_os_test::execute! {
         store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda, Remembered, RememberedTaken, Memory],
@@ -459,11 +431,9 @@ fn initiatives_stop_when_nobody_answers_until_someone_talks() {
     let calls = calls.lock().unwrap();
     let idle: Vec<u64> = calls.initiatives.iter().map(|(minutes, _)| *minutes).collect();
     assert_eq!(idle, [25, 25, 30]);
-    // Initiative turns are in the session, so the model knows what Junior said on its own...
+    // Initiative turns are in the session, so the model knows what Junior said on its own.
     let junior_only = Turn { user: None, junior: Some("idle 25".to_string()) };
     assert_eq!(calls.asks[1].0, vec![turn(1), junior_only.clone(), junior_only]);
-    // ...but not in long-term memory: they have nothing from the user.
-    assert!(calls.added.iter().all(|t| t.user.is_some()), "{:?}", calls.added);
 }
 
 fn reminder(id: u64, what: &str) -> Reminder {
@@ -473,7 +443,7 @@ fn reminder(id: u64, what: &str) -> Reminder {
 #[test]
 fn reminders_from_a_voice_turn_go_to_the_reminder_actor() {
     let calls = Arc::new(Mutex::new(Calls::default()));
-    let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false, mem0_hangs_after: None };
+    let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false };
 
     veecle_os_test::block_on_future(veecle_os_test::execute! {
         store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda, Remembered, RememberedTaken, Memory],
@@ -516,8 +486,6 @@ fn reminders_from_a_voice_turn_go_to_the_reminder_actor() {
     });
 
     let calls = calls.lock().unwrap();
-    // A turn that changes reminders stays out of long-term memory.
-    assert!(calls.added.is_empty(), "{:?}", calls.added);
     // The model saw the time and the open reminders.
     assert!(calls.contexts[0].starts_with("Now: "), "{}", calls.contexts[0]);
     assert!(calls.contexts[0].contains("- #2 at "), "{}", calls.contexts[0]);
@@ -527,7 +495,7 @@ fn reminders_from_a_voice_turn_go_to_the_reminder_actor() {
 #[test]
 fn a_due_reminder_is_said_in_junior_words() {
     let calls = Arc::new(Mutex::new(Calls::default()));
-    let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false, mem0_hangs_after: None };
+    let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false };
 
     veecle_os_test::block_on_future(veecle_os_test::execute! {
         store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda, Remembered, RememberedTaken, Memory],
@@ -570,7 +538,7 @@ fn a_due_reminder_is_said_in_junior_words() {
 #[test]
 fn a_due_reminder_is_a_fixed_sentence_if_the_model_fails() {
     let calls = Arc::new(Mutex::new(Calls::default()));
-    let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: true, mem0_hangs_after: None };
+    let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: true };
 
     veecle_os_test::block_on_future(veecle_os_test::execute! {
         store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda, Remembered, RememberedTaken, Memory],
@@ -613,7 +581,7 @@ fn a_due_reminder_is_a_fixed_sentence_if_the_model_fails() {
 #[test]
 fn asleep_a_due_reminder_is_a_fixed_sentence_without_the_model() {
     let calls = Arc::new(Mutex::new(Calls::default()));
-    let mock = MockClient { calls: calls.clone(), sleep_on: Some(1), remind_fails: false, mem0_hangs_after: None };
+    let mock = MockClient { calls: calls.clone(), sleep_on: Some(1), remind_fails: false };
 
     veecle_os_test::block_on_future(veecle_os_test::execute! {
         store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda, Remembered, RememberedTaken, Memory],
@@ -661,7 +629,7 @@ fn asleep_a_due_reminder_is_a_fixed_sentence_without_the_model() {
 #[test]
 fn quiet_a_due_reminder_is_a_fixed_sentence_without_the_model() {
     let calls = Arc::new(Mutex::new(Calls::default()));
-    let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false, mem0_hangs_after: None };
+    let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false };
 
     veecle_os_test::block_on_future(veecle_os_test::execute! {
         store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda, Remembered, RememberedTaken, Memory],
@@ -705,14 +673,12 @@ fn quiet_a_due_reminder_is_a_fixed_sentence_without_the_model() {
     // Junior's words would be muted, so the model isn't asked.
     let calls = calls.lock().unwrap();
     assert!(calls.remind_notes.is_empty());
-    // The answer to "cállate" was said, so it is remembered like any turn.
-    assert!(calls.added.iter().any(|t| t.junior.as_deref() == Some("junior 8")), "{:?}", calls.added);
 }
 
 #[test]
 fn junior_only_looks_while_the_camera_is_allowed() {
     let calls = Arc::new(Mutex::new(Calls::default()));
-    let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false, mem0_hangs_after: None };
+    let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false };
 
     // The camera window is a tokio timer, so this test needs a runtime with timers.
     let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
@@ -776,14 +742,12 @@ fn junior_only_looks_while_the_camera_is_allowed() {
     let calls = calls.lock().unwrap();
     assert_eq!(calls.captures, 1);
     assert_eq!(calls.recorded, [(PHOTO.to_vec(), Some("I see 3 bytes".to_string()))]);
-    // The reaction is in neither long-term memory nor the remembered turns' user side.
-    assert!(calls.added.iter().all(|t| t.user.is_some()), "{:?}", calls.added);
 }
 
 #[test]
 fn a_busy_executor_loses_no_commands() {
     let calls = Arc::new(Mutex::new(Calls::default()));
-    let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false, mem0_hangs_after: None };
+    let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false };
 
     let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
     runtime.block_on(veecle_os_test::execute! {
@@ -836,9 +800,7 @@ fn a_busy_executor_loses_no_commands() {
 #[test]
 fn the_reaction_to_a_photo_goes_out_within_the_turn() {
     let calls = Arc::new(Mutex::new(Calls::default()));
-    // The memories are fetched before each event: before the camera is allowed, before "mira",
-    // and then never again.
-    let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false, mem0_hangs_after: Some(2) };
+    let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false };
 
     let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
     runtime.block_on(veecle_os_test::execute! {
@@ -870,7 +832,7 @@ fn the_reaction_to_a_photo_goes_out_within_the_turn() {
             audio_out.write(chunk(LOOK_CHUNK)).await;
             assert_eq!(said(&take(&mut commands_in, &mut taken_out).await), ["junior 5"]);
             // The executor took the reply while Junior was still looking: the reaction doesn't
-            // wait for the next event (nor for mem0, which hangs before it).
+            // wait for the next event.
             let reaction = tokio::time::timeout(
                 std::time::Duration::from_secs(5),
                 take(&mut commands_in, &mut taken_out),
@@ -885,7 +847,7 @@ fn the_reaction_to_a_photo_goes_out_within_the_turn() {
 #[test]
 fn in_a_meeting_junior_sleeps_and_postpones_due_reminders() {
     let calls = Arc::new(Mutex::new(Calls::default()));
-    let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false, mem0_hangs_after: None };
+    let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false };
     // Junior waits for the end of the meeting with a tokio timer.
     let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
     runtime.block_on(veecle_os_test::execute! {
@@ -949,7 +911,7 @@ fn meeting_now() -> CalendarEvent {
 #[test]
 fn junior_announces_a_coming_event() {
     let calls = Arc::new(Mutex::new(Calls::default()));
-    let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false, mem0_hangs_after: None };
+    let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false };
     // Junior waits for the alert with a tokio timer.
     let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
     runtime.block_on(veecle_os_test::execute! {
@@ -996,13 +958,32 @@ fn junior_announces_a_coming_event() {
     assert!(calls.remind_notes[0].contains("- Dentista at"), "{}", calls.remind_notes[0]);
 }
 
+/// A tidy-up model that keeps what it was given and always answers the same.
+struct MockTidier {
+    inputs: Arc<Mutex<Vec<String>>>,
+}
+
+impl Tidier for MockTidier {
+    fn tidy(&self, input: &str) -> impl std::future::Future<Output = Result<String, ClientError>> + Send {
+        self.inputs.lock().unwrap().push(input.to_owned());
+        let today = chrono::Local::now().format("%Y-%m-%d");
+        let answer = format!(
+            r#"{{"facts": ["Marta tiene 35 años."], "these_days": [], "diary": [{{"date": "{today}", "what": "Marta dijo user 9."}}]}}"#
+        );
+        async move { Ok(answer) }
+    }
+}
+
 #[test]
-fn the_notes_bring_back_the_session_and_keep_every_turn() {
+fn the_notes_bring_back_the_session_keep_every_turn_and_are_tidied_up() {
     let calls = Arc::new(Mutex::new(Calls::default()));
-    let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false, mem0_hangs_after: None };
+    let mock = MockClient { calls: calls.clone(), sleep_on: None, remind_fails: false };
     let dir = std::env::temp_dir().join(format!("junior-actor-notes-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let notes = Notes::new(&dir);
+    let notes = Notes::new(dir.join("notes"));
+    let files = MemoryFiles::new(&dir);
+    let inputs = Arc::new(Mutex::new(vec![]));
+    let tidier = MockTidier { inputs: inputs.clone() };
     // Before the restart: a turn 10 minutes ago, and one 40 days ago.
     let now = chrono::Local::now();
     let before = |minutes, n: u32| junior_core::Note {
@@ -1013,11 +994,13 @@ fn the_notes_bring_back_the_session_and_keep_every_turn() {
     notes.append(&before(40 * 24 * 60, 0)).unwrap();
     notes.append(&before(10, 9)).unwrap();
 
-    veecle_os_test::block_on_future(veecle_os_test::execute! {
+    // The memory actor waits for the tidy-up time with tokio's timers.
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+    runtime.block_on(veecle_os_test::execute! {
         store: [AudioChunk, BodyCommands, BodyTaken, Thinking, Sleeping, Initiative, Reminders, ReminderDue, ReminderChange, Availability, Agenda, Remembered, RememberedTaken, Memory],
 
         actors: [
-            MemoryActor: notes.clone(),
+            MemoryActor<MockTidier>: MemorySetup { notes: notes.clone(), files: files.clone(), tidier },
             JuniorActor<MockClient>: mock,
         ],
 
@@ -1043,8 +1026,19 @@ fn the_notes_bring_back_the_session_and_keep_every_turn() {
     });
 
     // The turn from before the restart is back in the session; the old day is gone.
-    assert_eq!(calls.lock().unwrap().asks[0].0, [turn(9)]);
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.asks[0].0, [turn(9)]);
     let kept: Vec<Turn> = notes.since(None).iter().map(|n| n.turn()).collect();
     assert_eq!(kept[..3], [turn(9), turn(1), turn(2)]);
+
+    // It wasn't tidied up before the restart, so it was at startup: the lists are saved and
+    // in the prompt.
+    let inputs = inputs.lock().unwrap();
+    assert!(inputs[0].contains("Persona: user 9"), "{}", inputs[0]);
+    assert!(!inputs[0].contains("user 0"), "{}", inputs[0]);
+    assert_eq!(files.load(), lists());
+    assert_eq!(files.tidied_until(), Some(before(10, 9).at).map(|at| at.with_timezone(&chrono::Local)));
+    assert!(std::fs::read_to_string(dir.join("memory-history.jsonl")).unwrap().contains("Marta dijo user 9."));
+    assert_eq!(calls.asks[2].1, "Who they are:\n- Marta tiene 35 años.");
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -17,6 +17,10 @@ path = "src/bin/junior-audio.rs"
 name = "junior-calendar"
 path = "src/bin/junior-calendar.rs"
 
+[[bin]]
+name = "junior-memory"
+path = "src/bin/junior-memory.rs"
+
 [lib]
 name = "junior_veecle"
 path = "src/lib.rs"

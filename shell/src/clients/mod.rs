@@ -1,5 +1,6 @@
 //! The clients Junior talks to, behind traits so the actors can be tested with mocks: the
-//! model (OpenAI), long-term memory (mem0), the local listener and the camera.
+//! model (OpenAI), the tidy-up model, the old memory (mem0), the local listener and the camera.
+use chrono::{DateTime, Local};
 use junior_core::{Reply, Turn};
 
 pub type ClientError = Box<dyn std::error::Error + Send + Sync>;
@@ -10,7 +11,7 @@ mod openai;
 
 pub use local_listener::LocalListenerClient;
 pub use mem0::Mem0Client;
-pub use openai::{OpenAiClient, system_prompt};
+pub use openai::{OpenAiClient, OpenAiTidier, about, system_prompt};
 
 /// A turn of the session as chat messages: what the user said and what Junior said back.
 fn turn_messages(turn: &Turn) -> Vec<serde_json::Value> {
@@ -21,13 +22,15 @@ fn turn_messages(turn: &Turn) -> Vec<serde_json::Value> {
 
 /// Ask an AI model something using raw audio as input, returns its [Reply].
 pub trait AudioPrompt: Send + Sync {
-    /// `context` is what the model needs to know about right now (the time and the open reminders).
+    /// `memory` is what Junior remembers of the user ("quién soy" and "estos días"), and
+    /// `context` what the model needs to know about right now (the time, the open reminders
+    /// and the calendar).
     fn ask(
         &self,
         samples: &[f32],
         sample_rate: u32,
         history: &[Turn],
-        memories: &[String],
+        memory: &str,
         context: &str,
     ) -> impl std::future::Future<Output = Result<Reply, ClientError>> + Send;
 
@@ -37,7 +40,7 @@ pub trait AudioPrompt: Send + Sync {
         &self,
         idle_minutes: u64,
         history: &[Turn],
-        memories: &[String],
+        memory: &str,
         context: &str,
     ) -> impl std::future::Future<Output = Result<Reply, ClientError>> + Send;
 
@@ -47,7 +50,7 @@ pub trait AudioPrompt: Send + Sync {
         &self,
         note: &str,
         history: &[Turn],
-        memories: &[String],
+        memory: &str,
         context: &str,
     ) -> impl std::future::Future<Output = Result<Reply, ClientError>> + Send;
 
@@ -56,7 +59,7 @@ pub trait AudioPrompt: Send + Sync {
         &self,
         jpeg: &[u8],
         history: &[Turn],
-        memories: &[String],
+        memory: &str,
         context: &str,
     ) -> impl std::future::Future<Output = Result<Reply, ClientError>> + Send;
 }
@@ -74,19 +77,18 @@ pub trait Camera: Send + Sync {
     ) -> impl std::future::Future<Output = Result<(), ClientError>> + Send;
 }
 
-/// Store and retrieve long-term memories from an external memory sidecar.
+/// The memory sidecar (mem0) on the robot.
 pub trait MemoryClient: Send + Sync {
-    /// The most recent `limit` memories, oldest first.
-    fn recent(
-        &self,
-        limit: usize,
-    ) -> impl std::future::Future<Output = Result<Vec<String>, ClientError>> + Send;
+    /// All the memories of the old memory system, with when each was saved, oldest first. Only
+    /// to start the new memory from them (`junior-memory migrate`).
+    fn all(&self) -> impl std::future::Future<Output = Result<Vec<(DateTime<Local>, String)>, ClientError>> + Send;
+}
 
-    /// Hand a conversation turn to the memory store, which extracts the facts worth keeping.
-    fn add(
-        &self,
-        turn: &Turn,
-    ) -> impl std::future::Future<Output = Result<(), ClientError>> + Send;
+/// The model that tidies up Junior's memory (see [junior_core::tidy]).
+pub trait Tidier: Send + Sync {
+    /// Sends `input` (from [junior_core::tidy::input]) with the tidy-up instructions, and
+    /// returns the model's answer: JSON, as [junior_core::tidy::SCHEMA] says.
+    fn tidy(&self, input: &str) -> impl std::future::Future<Output = Result<String, ClientError>> + Send;
 }
 
 /// Listens to audio on the robot itself, so nothing leaves it.
@@ -106,62 +108,61 @@ pub trait LocalListener: Send + Sync {
     ) -> impl std::future::Future<Output = Result<u64, ClientError>> + Send;
 }
 
-/// Bundles the cloud client, the [MemoryClient], the local [LocalListener] and the [Camera],
-/// implementing all their traits by delegating to the respective inner clients.
-pub struct MemoryAwareClient<A, M, W, K> {
+/// Bundles the cloud client, the local [LocalListener] and the [Camera], implementing all
+/// their traits by delegating to the respective inner clients.
+pub struct JuniorClient<A, W, K> {
     pub audio: A,
-    pub memory: M,
     pub local: W,
     pub camera: K,
 }
 
-impl<A: AudioPrompt, M: Send + Sync, W: Send + Sync, K: Send + Sync> AudioPrompt
-    for MemoryAwareClient<A, M, W, K>
+impl<A: AudioPrompt, W: Send + Sync, K: Send + Sync> AudioPrompt
+    for JuniorClient<A, W, K>
 {
     fn ask(
         &self,
         samples: &[f32],
         sample_rate: u32,
         history: &[Turn],
-        memories: &[String],
+        memory: &str,
         context: &str,
     ) -> impl std::future::Future<Output = Result<Reply, ClientError>> + Send {
-        self.audio.ask(samples, sample_rate, history, memories, context)
+        self.audio.ask(samples, sample_rate, history, memory, context)
     }
 
     fn initiate(
         &self,
         idle_minutes: u64,
         history: &[Turn],
-        memories: &[String],
+        memory: &str,
         context: &str,
     ) -> impl std::future::Future<Output = Result<Reply, ClientError>> + Send {
-        self.audio.initiate(idle_minutes, history, memories, context)
+        self.audio.initiate(idle_minutes, history, memory, context)
     }
 
     fn remind(
         &self,
         note: &str,
         history: &[Turn],
-        memories: &[String],
+        memory: &str,
         context: &str,
     ) -> impl std::future::Future<Output = Result<Reply, ClientError>> + Send {
-        self.audio.remind(note, history, memories, context)
+        self.audio.remind(note, history, memory, context)
     }
 
     fn look(
         &self,
         jpeg: &[u8],
         history: &[Turn],
-        memories: &[String],
+        memory: &str,
         context: &str,
     ) -> impl std::future::Future<Output = Result<Reply, ClientError>> + Send {
-        self.audio.look(jpeg, history, memories, context)
+        self.audio.look(jpeg, history, memory, context)
     }
 }
 
-impl<A: Send + Sync, M: Send + Sync, W: Send + Sync, K: Camera> Camera
-    for MemoryAwareClient<A, M, W, K>
+impl<A: Send + Sync, W: Send + Sync, K: Camera> Camera
+    for JuniorClient<A, W, K>
 {
     fn capture(&self) -> impl std::future::Future<Output = Result<Vec<u8>, ClientError>> + Send {
         self.camera.capture()
@@ -176,26 +177,8 @@ impl<A: Send + Sync, M: Send + Sync, W: Send + Sync, K: Camera> Camera
     }
 }
 
-impl<A: Send + Sync, M: MemoryClient, W: Send + Sync, K: Send + Sync> MemoryClient
-    for MemoryAwareClient<A, M, W, K>
-{
-    fn recent(
-        &self,
-        limit: usize,
-    ) -> impl std::future::Future<Output = Result<Vec<String>, ClientError>> + Send {
-        self.memory.recent(limit)
-    }
-
-    fn add(
-        &self,
-        turn: &Turn,
-    ) -> impl std::future::Future<Output = Result<(), ClientError>> + Send {
-        self.memory.add(turn)
-    }
-}
-
-impl<A: AudioToText, M: Send + Sync, W: Send + Sync, K: Send + Sync> AudioToText
-    for MemoryAwareClient<A, M, W, K>
+impl<A: AudioToText, W: Send + Sync, K: Send + Sync> AudioToText
+    for JuniorClient<A, W, K>
 {
     fn transcribe(
         &self,
@@ -206,8 +189,8 @@ impl<A: AudioToText, M: Send + Sync, W: Send + Sync, K: Send + Sync> AudioToText
     }
 }
 
-impl<A: Send + Sync, M: Send + Sync, W: LocalListener, K: Send + Sync> LocalListener
-    for MemoryAwareClient<A, M, W, K>
+impl<A: Send + Sync, W: LocalListener, K: Send + Sync> LocalListener
+    for JuniorClient<A, W, K>
 {
     fn transcribe_locally(
         &self,

@@ -63,26 +63,14 @@ pub enum BodyCommand {
 }
 
 /// What really happens after the model answered. The shell carries it out in this order:
-/// the body, the reminders, the memory, then `then`.
+/// the body, the reminders, then `then`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Plan {
     /// To the executor, in order.
     pub body: Vec<BodyCommand>,
     /// To the reminder actor.
     pub reminders: ReminderChange,
-    pub remember: Remember,
     pub then: Then,
-}
-
-/// Where the turn is remembered.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Remember {
-    /// The session and long-term memory (mem0).
-    LongTerm,
-    /// Only the session (the last hour, word for word).
-    SessionOnly,
-    #[default]
-    Nothing,
 }
 
 /// What follows the turn. One enum, so "look and sleep" can't be written.

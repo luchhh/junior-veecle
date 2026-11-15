@@ -1,4 +1,4 @@
-use junior_core::Note;
+use junior_core::{Lists, Note};
 use serde::{Deserialize, Serialize};
 use veecle_os::runtime::Storable;
 
@@ -17,9 +17,11 @@ pub struct RememberedTaken {
     pub seq: u64,
 }
 
-/// What the memory actor publishes for the junior actor: the last hour of conversation from
-/// the notes, to bring the session back after a restart.
+/// What the memory actor publishes for the junior actor: "quién soy" and "estos días" for the
+/// prompt, and the last hour of conversation from the notes, to bring the session back after
+/// a restart.
 #[derive(Debug, Clone, Default, PartialEq, Storable, Serialize, Deserialize)]
 pub struct Memory {
+    pub lists: Lists,
     pub session: Vec<Note>,
 }

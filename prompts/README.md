@@ -2,6 +2,8 @@
 
 `system.md` is Junior's system prompt: a robot pet with its own wishes, and how it answers. It is compiled into the binary.
 
+`tidy.md` is the prompt of the tidy-up, which turns the conversation into what Junior remembers (see "Memory" in `docs/ARCHITECTURE.md`). The tidy-up also gets `about.md`, so it knows who the user is.
+
 ## Giving Junior its personality
 
 Who Junior is and who it lives with comes from `~/.junior/about.md` on the robot. Junior reads it at startup, after `system.md`. The easiest start is to copy the example and make it yours:

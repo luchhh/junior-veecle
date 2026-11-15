@@ -1,12 +1,14 @@
 /// Junior actor (Audio pipeline): the shell around [Junior].
 ///
 /// It turns what happens into an [Event], lets the core decide ([Junior::start_turn], then
-/// [Junior::finish_turn]), and does the I/O: the model, mem0, the local listener, the
-/// camera, and the slots. It has no product rules of its own.
+/// [Junior::finish_turn]), and does the I/O: the model, the local listener, the camera, and
+/// the slots. It has no product rules of its own.
 ///
 /// - A raw AudioChunk goes to the AI model directly, after the local VAD checked it for
 ///   human speech. The same audio is transcribed in parallel; the transcript completes the
-///   turn in the session, and goes to long-term memory (mem0) when the plan says so.
+///   turn in the session.
+/// - Every turn of the session goes to the memory actor as a rough note ([Remembered]). What
+///   Junior remembers of the user comes back from it ([Memory]), for the prompt.
 /// - An [Initiative] (nobody talked to Junior for a while) lets the model start something.
 /// - A [ReminderDue] lets the model say the reminders in its own words. While quiet or
 ///   asleep, a fixed sentence is said in the system voice instead, without the model.
@@ -28,12 +30,12 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local};
 use junior_core::{
-    Ask, BodyCommand, Event, Junior, Note, Now, Plan, Prompt, Remember, Reply, ReminderChange as Change,
-    Step, Then,
+    Ask, BodyCommand, Event, Junior, Note, Now, Plan, Prompt, Reply, ReminderChange as Change, Step,
+    Then,
 };
 use veecle_os::runtime::{Reader, Writer};
 
-use crate::clients::{AudioPrompt, AudioToText, Camera, ClientError, LocalListener, MemoryClient};
+use crate::clients::{AudioPrompt, AudioToText, Camera, ClientError, LocalListener};
 use crate::outbox::Outbox;
 use crate::features::body::{BodyCommands, BodyTaken};
 use crate::features::hearing::AudioChunk;
@@ -43,12 +45,9 @@ use crate::features::reminders::{ReminderChange, ReminderDue, Reminders};
 use crate::features::calendar::Agenda;
 use crate::features::memory::{Memory, Remembered, RememberedTaken};
 
-/// Long-term memories put in the prompt each turn, newest first.
-const MAX_MEMORIES: usize = 100;
-
 #[veecle_os::runtime::actor]
 pub async fn junior_actor<
-    C: AudioPrompt + AudioToText + MemoryClient + LocalListener + Camera + 'static,
+    C: AudioPrompt + AudioToText + LocalListener + Camera + 'static,
 >(
     #[init_context] client: C,
     // Not an InitializedReader: the actor must start before the first chunk, so that
@@ -91,26 +90,8 @@ pub async fn junior_actor<
     };
 
     loop {
-        // Fetched while waiting for the user, so it costs no reply time and includes whatever
-        // the previous turn stored. Asleep, nothing goes to the cloud.
-        let memories = if junior.is_asleep() {
-            vec![]
-        } else {
-            match MemoryClient::recent(&client, MAX_MEMORIES).await {
-                Ok(m) => {
-                    eprintln!("[Junior] memories: {}", m.len());
-                    m
-                }
-                Err(e) => {
-                    eprintln!("[Junior] mem0 recent error: {e}");
-                    vec![]
-                }
-            }
-        };
-
         // A waiting initiative goes first: it was written while Junior was idle (the
         // initiative actor skips busy moments), so it is older than any waiting audio.
-        // The executor taking commands is not an event: it doesn't fetch the memories again.
         let (event, payload) = loop { tokio::select! {
             biased;
             _ = shell.body_taken_in.wait_for_update() => {
@@ -155,7 +136,7 @@ pub async fn junior_actor<
                 break (Event::UserSpoke { speech_ms }, Payload::Audio(chunk));
             }
         } };
-        shell.run(&mut junior, event, payload, &memories).await;
+        shell.run(&mut junior, event, payload).await;
     }
 }
 
@@ -193,14 +174,17 @@ struct Shell<'a, C> {
     restored: bool,
 }
 
-impl<C: AudioPrompt + AudioToText + MemoryClient + LocalListener + Camera> Shell<'_, C> {
+impl<C: AudioPrompt + AudioToText + LocalListener + Camera> Shell<'_, C> {
     /// Runs the turn an event starts, and the turns that follow from it (a look, a wake-up
     /// check), until there is nothing left to do.
-    async fn run(&mut self, junior: &mut Junior, mut event: Event, mut payload: Payload, memories: &[String]) {
+    async fn run(&mut self, junior: &mut Junior, mut event: Event, mut payload: Payload) {
         self.restore(junior);
         loop {
             let reminders = self.reminders_in.read(|r: Option<&Reminders>| r.map(|r| r.list.clone()));
             junior.set_open_reminders(reminders.unwrap_or_default());
+            if let Some(lists) = self.memory_in.read(|m: Option<&Memory>| m.map(|m| m.lists.clone())) {
+                junior.set_memory(lists);
+            }
 
             let next = match junior.start_turn(event, now()) {
                 Step::Nothing => None,
@@ -211,10 +195,10 @@ impl<C: AudioPrompt + AudioToText + MemoryClient + LocalListener + Camera> Shell
                 }
                 Step::CheckWakePhrase => self.check_wake_phrase(&payload).await,
                 Step::AskModel(prompt) if prompt.ask == Ask::Audio => match &payload {
-                    Payload::Audio(chunk) => self.answer(junior, prompt, chunk, memories).await,
+                    Payload::Audio(chunk) => self.answer(junior, prompt, chunk).await,
                     _ => None,
                 },
-                Step::AskModel(prompt) => self.ask(junior, prompt, &payload, memories).await,
+                Step::AskModel(prompt) => self.ask(junior, prompt, &payload).await,
             };
 
             // After each turn, others see whether Junior sleeps (the face) and whether it may
@@ -257,7 +241,6 @@ impl<C: AudioPrompt + AudioToText + MemoryClient + LocalListener + Camera> Shell
         junior: &mut Junior,
         prompt: Prompt,
         chunk: &AudioChunk,
-        memories: &[String],
     ) -> Option<(Event, Payload)> {
         println!("[Junior] processing chunk seq={} samples={}", chunk.seq, chunk.samples.len());
         veecle_os::telemetry::info!("Junior: processing chunk", seq = format!("{}", chunk.seq));
@@ -274,7 +257,7 @@ impl<C: AudioPrompt + AudioToText + MemoryClient + LocalListener + Camera> Shell
                 &chunk.samples,
                 chunk.sample_rate,
                 &prompt.history,
-                memories,
+                &prompt.memory,
                 &prompt.context,
             );
             tokio::pin!(ask);
@@ -313,14 +296,7 @@ impl<C: AudioPrompt + AudioToText + MemoryClient + LocalListener + Camera> Shell
             }
         };
         if let Some(turn) = junior.add_transcript(user, now()) {
-            if plan.remember == Remember::LongTerm {
-                eprintln!("[Junior] remembering: {turn:?}");
-                if let Err(e) = MemoryClient::add(self.client, &turn).await {
-                    eprintln!("[Junior] mem0 add error: {e}");
-                }
-            } else {
-                eprintln!("[Junior] remembering for this session only: {turn:?}");
-            }
+            eprintln!("[Junior] remembering: {turn:?}");
         }
 
         self.then(plan.then).await
@@ -332,19 +308,18 @@ impl<C: AudioPrompt + AudioToText + MemoryClient + LocalListener + Camera> Shell
         junior: &mut Junior,
         prompt: Prompt,
         payload: &Payload,
-        memories: &[String],
     ) -> Option<(Event, Payload)> {
-        let Prompt { ask, history, context } = prompt;
+        let Prompt { ask, history, memory, context } = prompt;
         let client = self.client;
 
         self.thinking_out.write(Thinking { active: true }).await;
         let result = match (&ask, payload) {
             (Ask::Initiative { idle_minutes }, _) => {
                 println!("[Junior] taking the initiative after {idle_minutes} min");
-                AudioPrompt::initiate(client, *idle_minutes, &history, memories, &context).await
+                AudioPrompt::initiate(client, *idle_minutes, &history, &memory, &context).await
             }
-            (Ask::Reminders { note } | Ask::Upcoming { note }, _) => AudioPrompt::remind(client, note, &history, memories, &context).await,
-            (Ask::Photo, Payload::Photo(jpeg)) => AudioPrompt::look(client, jpeg, &history, memories, &context).await,
+            (Ask::Reminders { note } | Ask::Upcoming { note }, _) => AudioPrompt::remind(client, note, &history, &memory, &context).await,
+            (Ask::Photo, Payload::Photo(jpeg)) => AudioPrompt::look(client, jpeg, &history, &memory, &context).await,
             (Ask::Audio | Ask::Photo, _) => Err(format!("nothing to send for {ask:?}").into()),
         };
         self.thinking_out.write(Thinking { active: false }).await;
