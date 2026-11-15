@@ -13,24 +13,18 @@
 /// cargo run --bin junior-memory try
 /// ```
 ///
-/// And starts the memory from the old one (mem0), once, in two steps, so the result is
-/// reviewed (and corrected by hand) before Junior uses it:
+/// To replace the lists with a file in the tidy-up's format (`facts`, `these_days`, `diary`),
+/// checked like a tidy-up; its diary lines go to mem0:
 ///
 /// ```sh
-/// cargo run --bin junior-memory migrate [FILE]   # one tidy-up of mem0's memories, to FILE
-/// cargo run --bin junior-memory apply FILE       # FILE becomes "quién soy" and "estos días",
-///                                                # and its diary lines go to mem0
+/// sudo systemctl stop junior && cargo run --bin junior-memory apply FILE && sudo systemctl start junior
 /// ```
 ///
 /// `apply` needs Junior stopped: its memory actor keeps its own copy of the lists, and a
-/// tidy-up would write it over the new ones.
+/// tidy-up would write it over the new ones. The same goes for correcting `facts.json` or
+/// `these-days.json` by hand.
 ///
-/// ```sh
-/// sudo systemctl stop junior && cargo run --bin junior-memory apply && sudo systemctl start junior
-/// ```
-///
-/// `FILE` is by default `migration.json` in the memory's folder. The tidy-up model is
-/// `JUNIOR_TIDY_MODEL` (see `OpenAiTidier`).
+/// The tidy-up model is `JUNIOR_TIDY_MODEL` (see `OpenAiTidier`).
 use std::path::PathBuf;
 
 use chrono::Local;
@@ -44,16 +38,17 @@ async fn main() {
     dotenvy::dotenv().ok();
     let files = MemoryFiles::from_env();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let file = |arg: Option<&String>| arg.map(PathBuf::from).unwrap_or_else(|| files.dir().join("migration.json"));
     let result = match args.first().map(String::as_str) {
         None => {
             show(&files);
             Ok(())
         }
         Some("try") => try_tidy_up(&files).await,
-        Some("migrate") => migrate(&files, file(args.get(1))).await,
-        Some("apply") => apply(&files, file(args.get(1))).await,
-        Some(other) => Err(format!("unknown command {other:?}: use try, migrate or apply")),
+        Some("apply") => match args.get(1) {
+            Some(file) => apply(&files, PathBuf::from(file)).await,
+            None => Err("apply needs a FILE".into()),
+        },
+        Some(other) => Err(format!("unknown command {other:?}: use try or apply")),
     };
     if let Err(e) = result {
         eprintln!("{e}");
@@ -89,22 +84,6 @@ async fn try_tidy_up(files: &MemoryFiles) -> Result<(), String> {
         println!("{change}");
     }
     println!("\n{:.1} s", started.elapsed().as_secs_f64());
-    Ok(())
-}
-
-async fn migrate(files: &MemoryFiles, out: PathBuf) -> Result<(), String> {
-    let old = Mem0Client::from_env().all().await.map_err(|e| format!("can't read mem0: {e}"))?;
-    let tidier = OpenAiTidier::from_env();
-    println!("{} memories in mem0; tidying them up with {}...", old.len(), tidier.model());
-
-    let now = Local::now();
-    let before = files.load();
-    let answer = tidier.tidy(&tidy::migration_input(&before, &old, now)).await.map_err(|e| e.to_string())?;
-    let tidied = tidy::check(&answer, &before, now)?;
-    print_tidied(&tidied);
-
-    std::fs::write(&out, answer).map_err(|e| format!("can't write {}: {e}", out.display()))?;
-    println!("\nWritten to {}. Correct it if needed, then: junior-memory apply {}", out.display(), out.display());
     Ok(())
 }
 

@@ -987,12 +987,6 @@ impl MemoryClient for MockDiary {
         self.lines.lock().unwrap().extend(lines.iter().map(|l| l.what.clone()));
         async { Ok(()) }
     }
-
-    fn all(
-        &self,
-    ) -> impl std::future::Future<Output = Result<Vec<(chrono::DateTime<chrono::Local>, String)>, ClientError>> + Send {
-        async { Ok(vec![]) }
-    }
 }
 
 #[test]

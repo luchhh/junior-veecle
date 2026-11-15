@@ -1,5 +1,7 @@
 /// Junior's memory on the robot, in `JUNIOR_MEMORY` (by default `~/.junior`), readable only by
-/// the robot's user. The lists can be read and corrected by hand:
+/// the robot's user. The lists can be read at any time, and corrected by hand with Junior
+/// stopped: the memory actor keeps its own copy, and writes it over the files after the next
+/// tidy-up:
 ///
 /// - `facts.json`: "quién soy", a list of lines.
 /// - `these-days.json`: "estos días", each line with `until`.

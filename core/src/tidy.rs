@@ -75,22 +75,6 @@ pub fn input(lists: &Lists, notes: &[Note], now: DateTime<Local>) -> String {
     text
 }
 
-/// The input to start from the memories of the old memory system (mem0), with the time each
-/// was saved, instead of notes.
-pub fn migration_input(lists: &Lists, old: &[(DateTime<Local>, String)], now: DateTime<Local>) -> String {
-    let mut text = header(lists, now);
-    text.push_str(
-        "\n\n## Old memories\nInstead of notes: the memories of Junior's old memory system, with the \
-         day each was saved. They were taken from single sentences, so many are passing states, \
-         repeats, song lyrics or misheard words. Apply the same rules. In `these_days`, only what \
-         still matters after now; the diary can have what happened, with its day.\n",
-    );
-    for (at, memory) in old {
-        text.push_str(&format!("[{}] {memory}\n", at.format("%Y-%m-%d %H:%M")));
-    }
-    text
-}
-
 fn header(lists: &Lists, now: DateTime<Local>) -> String {
     let mut text = format!("{}\n\n## Quién soy (facts)\n", crate::time::context(now));
     if lists.facts.is_empty() {
