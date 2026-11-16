@@ -105,6 +105,14 @@ pub trait LocalListener: Send + Sync {
         samples: &[f32],
         sample_rate: u32,
     ) -> impl std::future::Future<Output = Result<u64, ClientError>> + Send;
+
+    /// Keeps the audio that woke Junior up and its transcript, to check false wake-ups.
+    fn record_wake(
+        &self,
+        samples: &[f32],
+        sample_rate: u32,
+        text: &str,
+    ) -> impl std::future::Future<Output = Result<(), ClientError>> + Send;
 }
 
 /// Bundles the cloud client, the local [LocalListener] and the [Camera], implementing all
@@ -205,6 +213,15 @@ impl<A: Send + Sync, W: LocalListener, K: Send + Sync> LocalListener
         sample_rate: u32,
     ) -> impl std::future::Future<Output = Result<u64, ClientError>> + Send {
         self.local.speech_ms(samples, sample_rate)
+    }
+
+    fn record_wake(
+        &self,
+        samples: &[f32],
+        sample_rate: u32,
+        text: &str,
+    ) -> impl std::future::Future<Output = Result<(), ClientError>> + Send {
+        self.local.record_wake(samples, sample_rate, text)
     }
 }
 

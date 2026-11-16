@@ -23,6 +23,8 @@ struct Calls {
     /// Chunk numbers sent to the cloud model, and to the local wake listener.
     asked_chunks: Vec<usize>,
     local_chunks: Vec<usize>,
+    /// (chunk number, transcript) for each wake-up kept.
+    wakes: Vec<(usize, String)>,
     /// Chunk numbers checked for speech.
     speech_checks: Vec<usize>,
     /// (idle minutes, history) for each initiative sent to the model.
@@ -194,6 +196,16 @@ impl LocalListener for MockClient {
         let ms = if samples.len() as u64 == NOISE_CHUNK { 0 } else { 1000 };
         async move { Ok(ms) }
     }
+
+    fn record_wake(
+        &self,
+        samples: &[f32],
+        _sample_rate: u32,
+        text: &str,
+    ) -> impl std::future::Future<Output = Result<(), ClientError>> + Send {
+        self.calls.lock().unwrap().wakes.push((samples.len(), text.to_string()));
+        async { Ok(()) }
+    }
 }
 
 fn chunk(seq: u64) -> AudioChunk {
@@ -336,6 +348,8 @@ fn asleep_only_listens_locally_until_the_wake_up_phrase() {
     assert_eq!(calls.asked_chunks, [1, 2]);
     assert_eq!(calls.local_chunks, [WAKE_CHUNK as usize]);
     assert_eq!(calls.asks[1].0, [turn(1)]);
+    // Only the audio that woke Junior up is kept.
+    assert_eq!(calls.wakes, [(WAKE_CHUNK as usize, "Júnior, despierta.".to_string())]);
 }
 
 #[test]

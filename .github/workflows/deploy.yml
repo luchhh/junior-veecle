@@ -32,6 +32,14 @@ jobs:
             echo "mem0 server updated"
           fi
 
+      - name: Update the wake server
+        run: |
+          if ! cmp -s ~/junior-veecle/scripts/wake-server.py /usr/local/bin/wake-server.py; then
+            sudo cp ~/junior-veecle/scripts/wake-server.py /usr/local/bin/wake-server.py
+            sudo systemctl restart junior-wake
+            echo "wake server updated"
+          fi
+
       - name: Restart Junior
         run: |
           sudo systemctl restart junior

@@ -75,8 +75,9 @@ sudo systemctl enable junior
 
 # --- sudoers ---
 echo "==> Configuring passwordless sudo for service management..."
-# The deploy also updates the mem0 server when its script changed (see .github/workflows/deploy.yml).
-echo "$USER ALL=(ALL) NOPASSWD: /bin/systemctl restart junior, /bin/systemctl stop junior, /bin/systemctl start junior, /bin/systemctl restart junior-mem0, /usr/bin/cp $REPO_DIR/scripts/mem0-server.py /usr/local/bin/mem0-server.py" \
+# The deploy also updates the mem0 and wake servers when their scripts changed (see
+# .github/workflows/deploy.yml).
+echo "$USER ALL=(ALL) NOPASSWD: /bin/systemctl restart junior, /bin/systemctl stop junior, /bin/systemctl start junior, /bin/systemctl restart junior-mem0, /usr/bin/cp $REPO_DIR/scripts/mem0-server.py /usr/local/bin/mem0-server.py, /bin/systemctl restart junior-wake, /usr/bin/cp $REPO_DIR/scripts/wake-server.py /usr/local/bin/wake-server.py" \
     | sudo tee /etc/sudoers.d/junior > /dev/null
 
 # --- Audio levels ---

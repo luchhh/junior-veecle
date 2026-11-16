@@ -35,6 +35,11 @@ fn stays_asleep_otherwise() {
         "wake up",
         "Junior, ¿estás ahí?",
         "",
+        // Recorded in a meeting-like test: the prompt turned "despliegue" into "desplierta".
+        "Desde junio, estamos en el desplierta, por el desplierta en producción.",
+        "En junio despierta temprano.",
+        // The name and a wake word, too far apart.
+        "Junior, ¿sabes a qué hora se despierta tu hermano?",
     ] {
         assert!(!is_wake_phrase(text), "should stay asleep: {text:?}");
     }

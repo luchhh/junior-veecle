@@ -47,9 +47,16 @@ async def transcribe(request: Request):
     segments, _ = model.transcribe(
         audio, beam_size=1, vad_filter=False, language=LANGUAGE, initial_prompt=PROMPT
     )
+    segments = list(segments)
     text = " ".join(s.text.strip() for s in segments).strip()
-    # Only the length is logged: what is said near a sleeping Junior stays private.
-    logger.info("transcribed %d chars", len(text))
+    # Only the length and how sure the model was are logged: what is said near a sleeping
+    # Junior stays private. The scores are to tell made-up text from real speech.
+    logger.info(
+        "transcribed %d chars, no_speech=%.2f logprob=%.2f",
+        len(text),
+        max((s.no_speech_prob for s in segments), default=1.0),
+        min((s.avg_logprob for s in segments), default=0.0),
+    )
     return {"text": text}
 
 
