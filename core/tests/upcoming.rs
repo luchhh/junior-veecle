@@ -1,7 +1,7 @@
 mod common;
 
 use chrono::{DateTime, Local, TimeDelta};
-use common::{after, at, meeting, notices, reply, say, spoke, t0, turn};
+use common::{after, at, heard, meeting, notices, reply, say, spoke, t0, turn};
 use junior_core::calendar::{alerts_in, next_alert, upcoming_note, upcoming_sentence};
 use junior_core::{Ask, CalendarEvent, Event, Intent, Junior, PartStat, Plan, Step, Then};
 
@@ -230,7 +230,7 @@ fn woken_up_in_the_meeting_junior_announces_at_once() {
     junior.start_turn(upcoming_at(&junior, now.local), now);
 
     let woken = after(t0(), 10);
-    junior.start_turn(Event::HeardWhileAsleep("Junior, despierta".into()), woken);
+    junior.start_turn(heard("Junior, despierta", -0.4), woken);
     let alert = upcoming_at(&junior, woken.local);
     assert!(matches!(&alert, Event::Upcoming { events, .. } if *events == [dentist()]), "{alert:?}");
 }

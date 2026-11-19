@@ -1,6 +1,6 @@
 mod common;
 
-use common::{reply, say, spoke, t0, turn};
+use common::{heard, reply, say, spoke, t0, turn};
 use junior_core::junior::{MAX_UNANSWERED_INITIATIVES, MIN_SPEECH_MS};
 use junior_core::{Ask, BodyCommand, Event, Intent, Junior, Step, Then, Turn};
 use junior_protocol::Emotion;
@@ -31,11 +31,15 @@ fn asleep_only_the_wake_up_phrase_is_checked() {
     assert!(junior.is_asleep());
 
     assert_eq!(junior.start_turn(spoke(), t0()), Step::CheckWakePhrase);
-    assert_eq!(junior.start_turn(Event::HeardWhileAsleep("algo privado".into()), t0()), Step::Nothing);
+    assert_eq!(junior.start_turn(heard("algo privado", -0.3), t0()), Step::Nothing);
     assert!(junior.is_asleep());
 
-    let step = junior.start_turn(Event::HeardWhileAsleep("Júnior, despierta.".into()), t0());
-    assert_eq!(step, Step::Say(vec![BodyCommand::Emotion(Emotion::Happy)].into()));
+    // The phrase, but the model wasn't sure: likely made up from its prompt.
+    assert_eq!(junior.start_turn(heard("Junior, despierta.", -0.75), t0()), Step::HeardWakePhrase(None));
+    assert!(junior.is_asleep());
+
+    let step = junior.start_turn(heard("Júnior, despierta.", -0.4), t0());
+    assert_eq!(step, Step::HeardWakePhrase(Some(vec![BodyCommand::Emotion(Emotion::Happy)].into())));
     assert!(!junior.is_asleep());
 }
 

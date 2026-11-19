@@ -15,8 +15,8 @@
 /// - A look takes a photo and lets the model react to it; the photo is kept on the robot
 ///   for audit. When the camera window ends, Junior says so.
 /// - While asleep, each chunk is only transcribed on the robot (LocalListener) and checked
-///   for the wake-up phrase. Nothing goes to the cloud. The audio that woke Junior up is kept
-///   on the robot, to check false wake-ups.
+///   for the wake-up phrase. Nothing goes to the cloud. Audio where the phrase was heard is
+///   kept on the robot, to check the wake-ups.
 /// - During a meeting on the calendar ([Agenda]), Junior sleeps, so the meeting never goes to
 ///   the cloud; it wakes up by itself when the meeting ends. A reminder due in a meeting is
 ///   only "Recordatorio.", and goes back to the reminder actor for after the meeting.
@@ -188,7 +188,7 @@ impl<C: AudioPrompt + AudioToText + LocalListener + Camera> Shell<'_, C> {
             }
 
             let heard = match &event {
-                Event::HeardWhileAsleep(text) => Some(text.clone()),
+                Event::HeardWhileAsleep(heard) => Some(heard.clone()),
                 _ => None,
             };
             let next = match junior.start_turn(event, now()) {
@@ -199,22 +199,26 @@ impl<C: AudioPrompt + AudioToText + LocalListener + Camera> Shell<'_, C> {
                     None
                 }
                 Step::CheckWakePhrase => self.check_wake_phrase(&payload).await,
+                Step::HeardWakePhrase(plan) => {
+                    let woke_up = plan.is_some();
+                    if let Some(plan) = plan {
+                        self.body(plan.body).await;
+                        self.reminders(plan.reminders).await;
+                    }
+                    if let (Some(heard), Payload::Audio(chunk)) = (&heard, &payload) {
+                        let kept = LocalListener::record_wake(self.client, &chunk.samples, chunk.sample_rate, heard, woke_up);
+                        if let Err(e) = kept.await {
+                            eprintln!("[Junior] can't keep the wake-up phrase audio: {e}");
+                        }
+                    }
+                    None
+                }
                 Step::AskModel(prompt) if prompt.ask == Ask::Audio => match &payload {
                     Payload::Audio(chunk) => self.answer(junior, prompt, chunk).await,
                     _ => None,
                 },
                 Step::AskModel(prompt) => self.ask(junior, prompt, &payload).await,
             };
-
-            if let (Some(text), Payload::Audio(chunk)) = (heard, &payload)
-                && self.asleep
-                && !junior.is_asleep()
-            {
-                let kept = LocalListener::record_wake(self.client, &chunk.samples, chunk.sample_rate, &text);
-                if let Err(e) = kept.await {
-                    eprintln!("[Junior] can't keep the wake-up audio: {e}");
-                }
-            }
 
             // After each turn, others see whether Junior sleeps (the face) and whether it may
             // talk (the initiative actor).
@@ -241,8 +245,8 @@ impl<C: AudioPrompt + AudioToText + LocalListener + Camera> Shell<'_, C> {
     async fn check_wake_phrase(&mut self, payload: &Payload) -> Option<(Event, Payload)> {
         let Payload::Audio(chunk) = payload else { return None };
         match LocalListener::transcribe_locally(self.client, &chunk.samples, chunk.sample_rate).await {
-            // The audio goes along, to be kept if it wakes Junior up.
-            Ok(text) => Some((Event::HeardWhileAsleep(text), Payload::Audio(chunk.clone()))),
+            // The audio goes along, to be kept if it has the wake-up phrase.
+            Ok(heard) => Some((Event::HeardWhileAsleep(heard), Payload::Audio(chunk.clone()))),
             Err(e) => {
                 eprintln!("[Junior] wake listener error: {e}");
                 None

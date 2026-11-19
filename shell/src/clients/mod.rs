@@ -1,6 +1,7 @@
 //! The clients Junior talks to, behind traits so the actors can be tested with mocks: the
 //! model (OpenAI), the tidy-up model, the diary (mem0), the local listener and the camera.
 use junior_core::memory::DiaryLine;
+use junior_core::wake::Heard;
 use junior_core::{Reply, Turn};
 
 pub type ClientError = Box<dyn std::error::Error + Send + Sync>;
@@ -97,7 +98,7 @@ pub trait LocalListener: Send + Sync {
         &self,
         samples: &[f32],
         sample_rate: u32,
-    ) -> impl std::future::Future<Output = Result<String, ClientError>> + Send;
+    ) -> impl std::future::Future<Output = Result<Heard, ClientError>> + Send;
 
     /// How many milliseconds of human speech the audio has, so noise never reaches the model.
     fn speech_ms(
@@ -106,12 +107,14 @@ pub trait LocalListener: Send + Sync {
         sample_rate: u32,
     ) -> impl std::future::Future<Output = Result<u64, ClientError>> + Send;
 
-    /// Keeps the audio that woke Junior up and its transcript, to check false wake-ups.
+    /// Keeps audio where the wake-up phrase was heard, with its transcript and whether it woke
+    /// Junior up, to check the wake-ups.
     fn record_wake(
         &self,
         samples: &[f32],
         sample_rate: u32,
-        text: &str,
+        heard: &Heard,
+        woke_up: bool,
     ) -> impl std::future::Future<Output = Result<(), ClientError>> + Send;
 }
 
@@ -203,7 +206,7 @@ impl<A: Send + Sync, W: LocalListener, K: Send + Sync> LocalListener
         &self,
         samples: &[f32],
         sample_rate: u32,
-    ) -> impl std::future::Future<Output = Result<String, ClientError>> + Send {
+    ) -> impl std::future::Future<Output = Result<Heard, ClientError>> + Send {
         self.local.transcribe_locally(samples, sample_rate)
     }
 
@@ -219,9 +222,10 @@ impl<A: Send + Sync, W: LocalListener, K: Send + Sync> LocalListener
         &self,
         samples: &[f32],
         sample_rate: u32,
-        text: &str,
+        heard: &Heard,
+        woke_up: bool,
     ) -> impl std::future::Future<Output = Result<(), ClientError>> + Send {
-        self.local.record_wake(samples, sample_rate, text)
+        self.local.record_wake(samples, sample_rate, heard, woke_up)
     }
 }
 

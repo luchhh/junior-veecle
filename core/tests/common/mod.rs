@@ -52,6 +52,11 @@ pub fn spoke() -> Event {
     Event::UserSpoke { speech_ms: Some(1000) }
 }
 
+/// Heard while asleep, with how sure the model was.
+pub fn heard(text: &str, logprob: f64) -> Event {
+    Event::HeardWhileAsleep(junior_core::wake::Heard { text: text.into(), logprob })
+}
+
 /// A whole turn: the event, then the model's reply.
 pub fn turn(junior: &mut Junior, event: Event, reply: Reply, now: Now) -> Plan {
     let step = junior.start_turn(event, now);

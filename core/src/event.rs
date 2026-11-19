@@ -12,7 +12,7 @@ pub enum Event {
     /// or `None` if the check failed.
     UserSpoke { speech_ms: Option<u64> },
     /// The local transcript of a sound heard while asleep.
-    HeardWhileAsleep(String),
+    HeardWhileAsleep(crate::wake::Heard),
     /// Nobody talked to Junior for this many minutes: it may start something on its own.
     /// `roll` is a random number, to draw what kind of initiative (see [crate::initiative]).
     NobodyTalked { minutes: u64, roll: u64 },

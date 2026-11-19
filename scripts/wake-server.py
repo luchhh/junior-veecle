@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Local listening for Junior, so this audio never leaves the robot.
 
-  POST /transcribe  — body: a WAV file; returns {"text": "..."}
+  POST /transcribe  — body: a WAV file; returns {"text": "...", "logprob": N}
   POST /speech      — body: a WAV file; returns {"speech_ms": N}, the human speech in it
 
 /transcribe is for the wake-up phrase while Junior sleeps.
@@ -49,15 +49,18 @@ async def transcribe(request: Request):
     )
     segments = list(segments)
     text = " ".join(s.text.strip() for s in segments).strip()
-    # Only the length and how sure the model was are logged: what is said near a sleeping
-    # Junior stays private. The scores are to tell made-up text from real speech.
+    # How sure the model was, in its least sure segment: with the prompt, on unclear audio it
+    # may write "Junior, despierta." without anyone saying it, and then it is less sure.
+    logprob = min((s.avg_logprob for s in segments), default=0.0)
+    # Only the length and the scores are logged: what is said near a sleeping Junior stays
+    # private.
     logger.info(
         "transcribed %d chars, no_speech=%.2f logprob=%.2f",
         len(text),
         max((s.no_speech_prob for s in segments), default=1.0),
-        min((s.avg_logprob for s in segments), default=0.0),
+        logprob,
     )
-    return {"text": text}
+    return {"text": text, "logprob": logprob}
 
 
 @app.post("/speech")

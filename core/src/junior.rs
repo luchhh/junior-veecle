@@ -47,6 +47,9 @@ pub enum Step {
     Say(Plan),
     /// Transcribe the audio on the robot only, and come back with [Event::HeardWhileAsleep].
     CheckWakePhrase,
+    /// The wake-up phrase was heard. With a plan, Junior woke up and says it; without, the
+    /// transcript wasn't sure enough. Either way, the shell keeps the audio, to check them.
+    HeardWakePhrase(Option<Plan>),
     /// Dropped.
     Nothing,
 }
@@ -221,17 +224,21 @@ impl Junior {
                 self.unanswered_initiatives = 0;
                 Ask::Audio
             }
-            Event::HeardWhileAsleep(text) => {
+            Event::HeardWhileAsleep(heard) => {
                 // The transcript is not logged: while asleep, what is said is private.
-                if !wake::is_wake_phrase(text) {
+                if !wake::is_wake_phrase(&heard.text) {
                     println!("[Junior] asleep, no wake-up phrase");
                     return Step::Nothing;
                 }
-                println!("[Junior] woke up");
+                if heard.logprob < wake::MIN_LOGPROB {
+                    println!("[Junior] asleep, a wake-up phrase not sure enough (logprob {:.2})", heard.logprob);
+                    return Step::HeardWakePhrase(None);
+                }
+                println!("[Junior] woke up (logprob {:.2})", heard.logprob);
                 self.sleep = Sleep::Awake;
                 // Woken up in a meeting: the user wants to talk, it stays awake until it ends.
                 self.woken_until = self.meeting_until(now);
-                return Step::Say(vec![BodyCommand::Emotion(Emotion::Happy)].into());
+                return Step::HeardWakePhrase(Some(vec![BodyCommand::Emotion(Emotion::Happy)].into()));
             }
             Event::NobodyTalked { .. } if !free => {
                 println!("[Junior] initiative dropped: Junior can't talk freely");

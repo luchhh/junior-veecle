@@ -1,6 +1,6 @@
 mod common;
 
-use common::{after, at, meeting, reply, say, spoke, t0, turn, with_camera};
+use common::{after, at, heard, meeting, reply, say, spoke, t0, turn, with_camera};
 use junior_core::calendar::{GRACE, meeting_until};
 use junior_core::camera::CAMERA_OFF;
 use junior_core::reminders::IN_MEETING;
@@ -119,8 +119,8 @@ fn woken_up_in_a_meeting_junior_stays_awake_until_it_ends() {
     junior.start_turn(Event::MeetingStarted, after(t0(), 4));
 
     let woken = after(t0(), 8);
-    let step = junior.start_turn(Event::HeardWhileAsleep("Junior, despierta".into()), woken);
-    assert_eq!(step, happy());
+    let step = junior.start_turn(heard("Junior, despierta", -0.4), woken);
+    assert_eq!(step, Step::HeardWakePhrase(Some(vec![BodyCommand::Emotion(Emotion::Happy)].into())));
     assert_eq!(junior.availability().speech(woken.instant), Speech::Free);
     assert_eq!(junior.next_calendar_event(woken.local), Some((at("2026-11-12 19:25"), Event::MeetingStarted)));
     assert_eq!(junior.start_turn(Event::MeetingStarted, woken), Step::Nothing);

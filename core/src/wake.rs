@@ -5,6 +5,21 @@
 //! one word is close enough to the name and one word (or two adjacent words, for
 //! "wake up") is close enough to a wake word, by edit distance, right next to each other
 //! or with one word between ("Junior, despierta ya", "O Junior, despierta").
+//!
+//! The model is primed with the wake-up phrase, and on unclear audio it may write it out
+//! without anyone saying it. So the transcript must also be sure enough ([MIN_LOGPROB]).
+
+/// What the on-device model heard while Junior sleeps, and how sure it was.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Heard {
+    pub text: String,
+    /// The model's average log-probability per word, in its least sure segment: 0 is sure.
+    pub logprob: f64,
+}
+
+/// Below this, a wake-up phrase is likely made up. Measured on the robot: real wake-ups
+/// scored -0.35 to -0.53, made-up ones -0.68 and -0.75.
+pub const MIN_LOGPROB: f64 = -0.6;
 
 /// How Junior's name may be written once normalized.
 const NAMES: &[&str] = &["junior"];

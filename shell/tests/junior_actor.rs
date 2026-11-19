@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use junior_core::camera::NO_PERMISSION;
+use junior_core::wake::Heard;
 use junior_core::{BodyCommand, CalendarEvent, Intent, PartStat, Reminder, Reply, Speech, Turn};
 use junior_protocol::Emotion;
 use junior_veecle::features::junior::JuniorActor;
@@ -23,8 +24,8 @@ struct Calls {
     /// Chunk numbers sent to the cloud model, and to the local wake listener.
     asked_chunks: Vec<usize>,
     local_chunks: Vec<usize>,
-    /// (chunk number, transcript) for each wake-up kept.
-    wakes: Vec<(usize, String)>,
+    /// (chunk number, transcript, woke up) for each wake-up phrase kept.
+    wakes: Vec<(usize, String, bool)>,
     /// Chunk numbers checked for speech.
     speech_checks: Vec<usize>,
     /// (idle minutes, history) for each initiative sent to the model.
@@ -39,7 +40,8 @@ struct Calls {
 
 /// A chunk's length stands for its number n: the transcript is "user n" and Junior answers
 /// "junior n", also going to sleep if n is `sleep_on`. Locally, chunk `WAKE_CHUNK` is the
-/// wake-up phrase, and chunk `NOISE_CHUNK` has no speech. Chunk `REMIND_CHUNK` asks for a
+/// wake-up phrase, chunk `UNSURE_CHUNK` the phrase but the model wasn't sure, and chunk
+/// `NOISE_CHUNK` has no speech. Chunk `REMIND_CHUNK` asks for a
 /// reminder two hours from now and cancels #2. Chunk `LOOK_CHUNK` also asks to look, and chunk
 /// `ALLOW_CHUNK` allows the camera for 10 minutes, and chunk `QUIET_CHUNK` asks for 10 minutes of quiet.
 /// With `remind_fails`, the model can't say reminders.
@@ -50,6 +52,7 @@ struct MockClient {
 }
 
 const WAKE_CHUNK: u64 = 11;
+const UNSURE_CHUNK: u64 = 12;
 const NOISE_CHUNK: u64 = 7;
 const REMIND_CHUNK: u64 = 4;
 const LOOK_CHUNK: u64 = 5;
@@ -181,10 +184,14 @@ impl LocalListener for MockClient {
         &self,
         samples: &[f32],
         _sample_rate: u32,
-    ) -> impl std::future::Future<Output = Result<String, ClientError>> + Send {
+    ) -> impl std::future::Future<Output = Result<Heard, ClientError>> + Send {
         self.calls.lock().unwrap().local_chunks.push(samples.len());
-        let text = if samples.len() as u64 == WAKE_CHUNK { "Júnior, despierta." } else { "algo privado" };
-        async move { Ok(text.to_string()) }
+        let (text, logprob) = match samples.len() as u64 {
+            WAKE_CHUNK => ("Júnior, despierta.", -0.4),
+            UNSURE_CHUNK => ("Junior, despierta.", -0.75),
+            _ => ("algo privado", -0.4),
+        };
+        async move { Ok(Heard { text: text.to_string(), logprob }) }
     }
 
     fn speech_ms(
@@ -201,9 +208,10 @@ impl LocalListener for MockClient {
         &self,
         samples: &[f32],
         _sample_rate: u32,
-        text: &str,
+        heard: &Heard,
+        woke_up: bool,
     ) -> impl std::future::Future<Output = Result<(), ClientError>> + Send {
-        self.calls.lock().unwrap().wakes.push((samples.len(), text.to_string()));
+        self.calls.lock().unwrap().wakes.push((samples.len(), heard.text.clone(), woke_up));
         async { Ok(()) }
     }
 }
@@ -326,7 +334,9 @@ fn asleep_only_listens_locally_until_the_wake_up_phrase() {
             assert_eq!(sequence.commands.len(), 1, "{:?}", sequence.commands);
             assert_eq!(sleeping_in.wait_for_update().await.read_cloned(), Some(Sleeping { active: true }));
 
-            // The wake-up phrase is heard locally: a happy face, then awake again.
+            // The phrase, but the model wasn't sure: still asleep. Then the wake-up phrase is
+            // heard locally: a happy face, then awake again.
+            audio_out.write(chunk(UNSURE_CHUNK)).await;
             audio_out.write(chunk(WAKE_CHUNK)).await;
             let sequence = take(&mut commands_in, &mut taken_out).await;
             assert!(
@@ -346,10 +356,16 @@ fn asleep_only_listens_locally_until_the_wake_up_phrase() {
     // The chunk heard while asleep never reached the cloud model or the session (so neither
     // the notes).
     assert_eq!(calls.asked_chunks, [1, 2]);
-    assert_eq!(calls.local_chunks, [WAKE_CHUNK as usize]);
+    assert_eq!(calls.local_chunks, [UNSURE_CHUNK as usize, WAKE_CHUNK as usize]);
     assert_eq!(calls.asks[1].0, [turn(1)]);
-    // Only the audio that woke Junior up is kept.
-    assert_eq!(calls.wakes, [(WAKE_CHUNK as usize, "Júnior, despierta.".to_string())]);
+    // Only the audio with the wake-up phrase is kept, with whether it woke Junior up.
+    assert_eq!(
+        calls.wakes,
+        [
+            (UNSURE_CHUNK as usize, "Junior, despierta.".to_string(), false),
+            (WAKE_CHUNK as usize, "Júnior, despierta.".to_string(), true),
+        ]
+    );
 }
 
 #[test]
