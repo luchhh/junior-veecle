@@ -6,6 +6,8 @@ Junior is a small robot car that listens, talks, moves and remembers. It runs on
 
 This is a Rust rewrite of the original [Python project](https://github.com/luchhh/junior), built on the [veecle-os](https://github.com/luchhh/veecle-os) actor runtime.
 
+![Junior](assets/junior.jpg)
+
 [![Watch the video](https://img.youtube.com/vi/bM361nl3FtY/0.jpg)](https://www.youtube.com/watch?v=bM361nl3FtY)
 
 ---
