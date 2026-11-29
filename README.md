@@ -8,8 +8,6 @@ This is a Rust rewrite of the original [Python project](https://github.com/luchh
 
 ![Junior](assets/junior.jpg)
 
-[![Watch the video](https://img.youtube.com/vi/bM361nl3FtY/0.jpg)](https://www.youtube.com/watch?v=bM361nl3FtY)
-
 ---
 
 ## Why This Project?
