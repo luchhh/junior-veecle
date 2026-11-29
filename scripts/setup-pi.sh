@@ -53,10 +53,16 @@ sudo usermod -aG dialout "$USER"
 
 # --- systemd service ---
 echo "==> Installing junior systemd service..."
+# Junior starts once the clock is synced: its reminders, calendar and memory need the real
+# time. The Pi has no clock battery, so after a power cut it boots with the last time it
+# saved, until it gets the time from the internet (systemd-time-wait-sync makes
+# time-sync.target wait for that).
+sudo systemctl enable systemd-time-wait-sync.service
 sudo tee /etc/systemd/system/junior.service > /dev/null << EOF
 [Unit]
 Description=Junior Robot
-After=network.target sound.target
+After=network.target sound.target time-sync.target
+Wants=time-sync.target
 
 [Service]
 Type=simple
