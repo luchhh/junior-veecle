@@ -94,11 +94,6 @@ Pushing to `main` deploys to the Pi through GitHub Actions (a self-hosted runner
 - ✅ Initiatives
 - ✅ Battery power: no cable needed
 
-### Planned
-- [ ] **Recall** - Junior searches its diary when the conversation needs a memory
-- [ ] **Wake-word model** - A dedicated detector for "Junior, despierta", instead of a speech-to-text model
-- [ ] **Smart home integration** - Lights, heater and so on
-
 ## License
 
 MIT
