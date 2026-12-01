@@ -183,6 +183,8 @@ fn the_attendees_say_whether_it_is_a_meeting() {
     assert!(!dentist.is_meeting());
     assert_eq!(dentist.location.as_deref(), Some("Calle Mayor 5, Madrid"));
     assert_eq!(dentist.description, "aviso 1h");
+    // The calendar is the one it was read from.
+    assert_eq!(dentist.calendar, ME);
 
     let away = find(&events, "Out of office")[0];
     assert!(away.all_day && !away.busy);

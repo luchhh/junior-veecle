@@ -15,9 +15,9 @@ use super::feed::{self, Feed};
 const POLL: Duration = Duration::from_secs(120);
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// The occurrences kept: from yesterday (an event that started then may still go on) to
-/// after tomorrow.
+/// after the days in the prompt.
 const BEFORE: TimeDelta = TimeDelta::days(1);
-const AHEAD: TimeDelta = TimeDelta::days(3);
+const AHEAD: TimeDelta = TimeDelta::days(junior_core::calendar::DAYS_IN_PROMPT + 1);
 
 #[veecle_os::runtime::actor]
 pub async fn calendar_actor(mut agenda_out: Writer<'_, Agenda>) -> std::convert::Infallible {

@@ -33,6 +33,8 @@ pub struct CalendarEvent {
     pub mine: Option<PartStat>,
     pub description: String,
     pub location: Option<String>,
+    /// The calendar it is in: its owner's email, e.g. the work or the personal one.
+    pub calendar: String,
 }
 
 impl CalendarEvent {
@@ -48,23 +50,29 @@ impl CalendarEvent {
 }
 
 /// Events shown in the prompt, soonest first.
-pub const MAX_IN_PROMPT: usize = 30;
+pub const MAX_IN_PROMPT: usize = 60;
+/// Days shown in the prompt: today and the next 7, so "next week" is covered on any day.
+pub const DAYS_IN_PROMPT: i64 = 8;
 
-/// Today's and tomorrow's events, for the prompt's context (see `Junior::context`), so the
-/// model can answer "¿qué tengo hoy?". Declined events are left out.
+/// The events of today and the next 7 days, for the prompt's context (see `Junior::context`),
+/// so the model can answer "¿qué tengo hoy?" or "¿qué tengo la semana que viene en el
+/// personal?". Declined events are left out.
 pub fn context(agenda: &[CalendarEvent], now: DateTime<Local>) -> String {
     let today = midnight(now);
-    let after_tomorrow = midnight(today + TimeDelta::hours(49));
+    // An hour more, for a day that is 25 hours long when the clocks go back.
+    let end = midnight(today + TimeDelta::days(DAYS_IN_PROMPT) + TimeDelta::hours(1));
     let mut events: Vec<&CalendarEvent> = agenda
         .iter()
-        .filter(|e| !e.declined() && e.start < after_tomorrow && (e.end > today || e.start >= today))
+        .filter(|e| !e.declined() && e.start < end && (e.end > today || e.start >= today))
         .collect();
     events.sort_by_key(|e| e.start);
 
     if events.is_empty() {
-        return "Calendar, today and tomorrow: nothing.".into();
+        return "Calendar, today and the next 7 days: nothing.".into();
     }
-    let mut text = String::from("Calendar, today and tomorrow (a meeting is with other people):");
+    let mut text = String::from(
+        "Calendar, today and the next 7 days (a meeting is with other people; [the calendar it is in]):",
+    );
     for e in events.into_iter().take(MAX_IN_PROMPT) {
         text.push_str(&format!("\n- {}: {}", when(e), e.title));
         if e.is_meeting() {
@@ -72,6 +80,9 @@ pub fn context(agenda: &[CalendarEvent], now: DateTime<Local>) -> String {
         }
         if let Some(location) = &e.location {
             text.push_str(&format!(" (at {location})"));
+        }
+        if !e.calendar.is_empty() {
+            text.push_str(&format!(" [{}]", e.calendar));
         }
     }
     text
